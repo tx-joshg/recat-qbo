@@ -1,0 +1,40 @@
+# Weekly dependency updates. Minor and patch bumps are grouped into one PR per
+# ecosystem so the queue stays short; majors arrive one at a time so each can
+# be reviewed on its own. Security updates are opened as soon as an advisory
+# lands, independent of this schedule (enable "Dependabot security updates" in
+# the repository's Code security settings).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: docker
+    directories: [/, /receipt-extractor]
+    schedule:
+      interval: weekly
+      day: monday
+
+  - package-ecosystem: uv
+    directory: /receipt-extractor
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      python-minor-and-patch:
+        update-types: [minor, patch]
