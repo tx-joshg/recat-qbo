@@ -24,6 +24,7 @@ import {
   RealQboClient,
   exchangeAuthCode,
   intuitAuthorizeUrl,
+  refreshTokenGrant,
   revokeIntuitToken,
   type QboEnvironment,
 } from './real.js';
@@ -122,6 +123,155 @@ function holdingIdsOf(company: { holdingAccountIds: unknown }): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 }
 
+// ---------------------------------------------------------------------------
+// Per-company token rotation
+//
+// forCompany() builds a new client per call, so dashboard widgets, a sync and
+// a post can each hold a client for the same company. Intuit rotates the
+// refresh token on use and the stored row is updated with a compare-and-swap
+// on the encrypted pair, so two clients refreshing on their own means the
+// second loses the swap. Rotation is therefore shared per company here:
+//   - callers holding the same stored generation share one in-flight rotation;
+//   - a caller that arrives with a generation this process already rotated
+//     (its client was built before the rotation finished) adopts the stored
+//     tokens instead of refreshing again, but only when the stored row is the
+//     direct descendant of its generation. A reconnect or disconnect writes
+//     tokens outside that lineage, so a stale client still fails closed.
+// ---------------------------------------------------------------------------
+
+interface PersistedGeneration {
+  accessToken: string; // encrypted, as stored
+  refreshToken: string; // encrypted, as stored
+}
+
+interface Rotation {
+  tokens: QboTokenSet;
+  persisted: PersistedGeneration;
+}
+
+/** How long a finished rotation is remembered for clients built before it. */
+const ROTATION_LINEAGE_TTL_MS = 2 * 60 * 60 * 1000;
+
+const rotationsInFlight = new Map<string, Promise<Rotation>>();
+/** generation key -> the generation it was rotated into, and when. */
+const rotatedInto = new Map<string, { next: PersistedGeneration; at: number }>();
+
+function generationKey(companyId: string, generation: PersistedGeneration): string {
+  return `${companyId}\u0000${generation.refreshToken}`;
+}
+
+function rememberRotation(companyId: string, from: PersistedGeneration, next: PersistedGeneration): void {
+  const now = Date.now();
+  for (const [key, entry] of rotatedInto) {
+    if (now - entry.at > ROTATION_LINEAGE_TTL_MS) rotatedInto.delete(key);
+  }
+  rotatedInto.set(generationKey(companyId, from), { next, at: now });
+}
+
+/** Follows this process's rotations from `from` to the newest descendant. */
+function newestDescendant(companyId: string, from: PersistedGeneration): PersistedGeneration | null {
+  let current: PersistedGeneration | null = null;
+  let cursor = from;
+  for (let hops = 0; hops < 64; hops += 1) {
+    const entry = rotatedInto.get(generationKey(companyId, cursor));
+    if (!entry || Date.now() - entry.at > ROTATION_LINEAGE_TTL_MS) break;
+    current = entry.next;
+    cursor = entry.next;
+  }
+  return current;
+}
+
+/** Test hook: forget shared rotation state between cases. */
+export function resetTokenRotationStateForTests(): void {
+  rotationsInFlight.clear();
+  rotatedInto.clear();
+}
+
+async function adoptStoredDescendant(
+  companyId: string,
+  from: PersistedGeneration,
+): Promise<Rotation | null> {
+  const descendant = newestDescendant(companyId, from);
+  if (descendant === null) return null;
+  const row = await prisma.company.findUnique({ where: { id: companyId } });
+  if (
+    !row
+    || row.disconnectedAt !== null
+    || row.accessToken !== descendant.accessToken
+    || row.refreshToken !== descendant.refreshToken
+  ) {
+    return null;
+  }
+  const { decrypt } = await import('../crypto.js');
+  return {
+    persisted: descendant,
+    tokens: {
+      accessToken: decrypt(descendant.accessToken),
+      refreshToken: decrypt(descendant.refreshToken),
+      expiresAt: row.tokenExpiresAt?.getTime() ?? 0,
+    },
+  };
+}
+
+async function rotateGeneration(
+  companyId: string,
+  from: PersistedGeneration,
+  current: QboTokenSet,
+): Promise<Rotation> {
+  const creds = await refreshCreds();
+  const { encrypt } = await import('../crypto.js');
+  const rotated = await refreshTokenGrant({
+    clientId: creds.clientId,
+    clientSecret: creds.clientSecret,
+    refreshToken: current.refreshToken,
+  });
+  const next: PersistedGeneration = {
+    accessToken: encrypt(rotated.accessToken),
+    refreshToken: encrypt(rotated.refreshToken),
+  };
+  const stored = await prisma.company.updateMany({
+    where: { id: companyId, disconnectedAt: null, ...from },
+    data: { ...next, tokenExpiresAt: new Date(rotated.expiresAt) },
+  });
+  if (stored.count !== 1) {
+    // Another rotation of this generation may have landed first (a client
+    // built before it started). Continue with the stored descendant when it
+    // is one; anything else means the connection was replaced.
+    const adopted = await adoptStoredDescendant(companyId, from);
+    if (adopted) return adopted;
+    throw new QboAuthError('QuickBooks connection changed during token refresh.');
+  }
+  rememberRotation(companyId, from, next);
+  return { tokens: rotated, persisted: next };
+}
+
+/** Rotates `from` once per process, however many clients ask at the same time. */
+async function sharedRotation(
+  companyId: string,
+  from: PersistedGeneration,
+  current: QboTokenSet,
+): Promise<Rotation> {
+  const adopted = await adoptStoredDescendant(companyId, from);
+  if (adopted && adopted.tokens.expiresAt - Date.now() > TOKEN_ADOPT_MARGIN_MS) return adopted;
+  if (adopted) return sharedRotation(companyId, adopted.persisted, adopted.tokens);
+
+  const key = generationKey(companyId, from);
+  let rotation = rotationsInFlight.get(key);
+  if (!rotation) {
+    rotation = rotateGeneration(companyId, from, current).finally(() => {
+      if (rotationsInFlight.get(key) === rotation) rotationsInFlight.delete(key);
+    });
+    rotationsInFlight.set(key, rotation);
+  }
+  return rotation;
+}
+
+/**
+ * An adopted token must outlive the client's own pre-expiry margin, or the
+ * client would ask to refresh again straight away.
+ */
+const TOKEN_ADOPT_MARGIN_MS = 6 * 60 * 1000;
+
 async function clientForCompany(company: Company): Promise<QboClient> {
   if (isMockRealmId(company.realmId)) {
     return new MockQboClient(company.realmId, holdingIdsOf(company));
@@ -131,13 +281,13 @@ async function clientForCompany(company: Company): Promise<QboClient> {
     throw new QboAuthError(`Company "${company.nickname}" has no QuickBooks tokens — reconnect required`);
   }
   const creds = await refreshCreds();
-  const { decrypt, encrypt } = await import('../crypto.js');
+  const { decrypt } = await import('../crypto.js');
   const tokens: QboTokenSet = {
     accessToken: decrypt(company.accessToken),
     refreshToken: decrypt(company.refreshToken),
     expiresAt: company.tokenExpiresAt?.getTime() ?? 0,
   };
-  let persistedTokens = { accessToken: company.accessToken, refreshToken: company.refreshToken };
+  let persisted: PersistedGeneration = { accessToken: company.accessToken, refreshToken: company.refreshToken };
   return new RealQboClient({
     realmId: company.realmId,
     environment: company.env as QboEnvironment,
@@ -145,21 +295,13 @@ async function clientForCompany(company: Company): Promise<QboClient> {
     clientSecret: creds.clientSecret,
     holdingAccountQboIds: holdingIdsOf(company),
     tokens,
-    // Refresh tokens rotate on use — persist the new set immediately.
-    onTokensRefreshed: async (t) => {
-      const rotated = {
-        accessToken: encrypt(t.accessToken),
-        refreshToken: encrypt(t.refreshToken),
-        tokenExpiresAt: new Date(t.expiresAt),
-      };
-      const stored = await prisma.company.updateMany({
-        where: { id: company.id, disconnectedAt: null, ...persistedTokens },
-        data: rotated,
-      });
-      if (stored.count !== 1) {
-        throw new QboAuthError('QuickBooks connection changed during token refresh.');
-      }
-      persistedTokens = { accessToken: rotated.accessToken, refreshToken: rotated.refreshToken };
+    onTokensRefreshed: async () => undefined, // rotateTokens owns persistence
+    // Refresh tokens rotate on use: the shared rotation persists the new set
+    // before any caller can use it.
+    rotateTokens: async (current) => {
+      const rotation = await sharedRotation(company.id, persisted, current);
+      persisted = rotation.persisted;
+      return rotation.tokens;
     },
   });
 }

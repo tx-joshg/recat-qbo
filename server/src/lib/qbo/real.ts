@@ -1015,6 +1015,13 @@ export interface RealQboClientOptions {
   holdingAccountQboIds: string[];
   /** MUST persist the rotated refresh token immediately (QBO rotates it on use). */
   onTokensRefreshed: (tokens: QboTokenSet) => Promise<void>;
+  /**
+   * Optional: performs the whole rotation (grant + persistence) and returns the
+   * tokens this client should use next. The factory supplies it so refreshes
+   * are shared per company across client instances; when set, it replaces the
+   * built-in grant and `onTokensRefreshed` is not called.
+   */
+  rotateTokens?: (current: QboTokenSet) => Promise<QboTokenSet>;
 }
 
 export class RealQboClient implements QboClient {
@@ -1026,6 +1033,7 @@ export class RealQboClient implements QboClient {
   private readonly holdingIds: ReadonlySet<string>;
   private tokens: QboTokenSet;
   private readonly onTokensRefreshed: (tokens: QboTokenSet) => Promise<void>;
+  private readonly rotateTokens: ((current: QboTokenSet) => Promise<QboTokenSet>) | undefined;
   private refreshing: Promise<void> | null = null;
 
   constructor(opts: RealQboClientOptions) {
@@ -1037,6 +1045,7 @@ export class RealQboClient implements QboClient {
     this.holdingIds = new Set(opts.holdingAccountQboIds);
     this.tokens = opts.tokens;
     this.onTokensRefreshed = opts.onTokensRefreshed;
+    this.rotateTokens = opts.rotateTokens;
   }
 
   // ---- token lifecycle ----
@@ -1057,6 +1066,10 @@ export class RealQboClient implements QboClient {
   }
 
   private async doRefresh(): Promise<void> {
+    if (this.rotateTokens) {
+      this.tokens = await this.rotateTokens(this.tokens);
+      return;
+    }
     const rotated = await refreshTokenGrant({
       clientId: this.clientId,
       clientSecret: this.clientSecret,

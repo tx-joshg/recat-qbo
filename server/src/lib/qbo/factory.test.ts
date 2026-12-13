@@ -49,6 +49,7 @@ import {
   qboFactory,
   revokeCapturedQboToken,
   testCompanyConnection,
+  resetTokenRotationStateForTests,
 } from './factory.js';
 import { MockQboClient, MOCK_REALM_BLUEBIRD, MOCK_REALM_HARBOR } from './mock.js';
 import { RealQboClient } from './real.js';
@@ -75,6 +76,7 @@ function companyRow(realmId: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetTokenRotationStateForTests();
   mocks.env.QBO_CLIENT_ID = 'configured-client-id';
   mocks.env.QBO_CLIENT_SECRET = 'configured-client-secret';
   mocks.env.QBO_ENVIRONMENT = 'production';
@@ -535,5 +537,76 @@ describe('inspectAuthorizedConnection', () => {
       refreshToken: 'inspection-refresh',
     });
     expect(mocks.company.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('per-company token rotation', () => {
+  function storedCompany() {
+    const current = { ...companyRow(REAL_REALM), tokenExpiresAt: new Date(Date.now() + 60_000) };
+    mocks.company.findUnique.mockImplementation(async () => ({ ...current }));
+    mocks.company.updateMany.mockImplementation(async ({ where, data }) => {
+      if (current.disconnectedAt !== null || current.accessToken !== where.accessToken
+        || current.refreshToken !== where.refreshToken) return { count: 0 };
+      Object.assign(current, data);
+      return { count: 1 };
+    });
+    return current;
+  }
+
+  function stubIntuit() {
+    let grants = 0;
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes('/tokens/bearer')) {
+        grants += 1;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return new Response(JSON.stringify({ access_token: `synthetic-access-${grants}`,
+          refresh_token: `synthetic-refresh-${grants}`, expires_in: 3600 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ CompanyInfo: { LegalName: 'Synthetic ledger' } }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return { fetchMock, grants: () => grants };
+  }
+
+  it('shares one refresh between clients that start inside the pre-expiry window', async () => {
+    const current = storedCompany();
+    const intuit = stubIntuit();
+    const [a, b, c] = await Promise.all([1, 2, 3].map(() => qboFactory.forCompany(current.id)));
+
+    const results = await Promise.all([a!, b!, c!].map((client) => client.getCompanyInfo()));
+
+    expect(results.map((r) => r.legalName)).toEqual(['Synthetic ledger', 'Synthetic ledger', 'Synthetic ledger']);
+    expect(intuit.grants()).toBe(1);
+    expect(decrypt(current.refreshToken!)).toBe('synthetic-refresh-1');
+    for (const call of intuit.fetchMock.mock.calls.filter(([url]) => String(url).includes('/companyinfo/'))) {
+      expect(new Headers(call[1]?.headers).get('Authorization')).toBe('Bearer synthetic-access-1');
+    }
+  });
+
+  it('lets a client built before a finished rotation continue with the stored tokens', async () => {
+    const current = storedCompany();
+    const intuit = stubIntuit();
+    const early = await qboFactory.forCompany(current.id);
+    const first = await qboFactory.forCompany(current.id);
+    await first.getCompanyInfo();
+    expect(intuit.grants()).toBe(1);
+
+    await expect(early.getCompanyInfo()).resolves.toMatchObject({ legalName: 'Synthetic ledger' });
+
+    expect(intuit.grants()).toBe(1);
+    expect(decrypt(current.refreshToken!)).toBe('synthetic-refresh-1');
+  });
+
+  it('still fails closed when a reconnect replaces tokens after a rotation', async () => {
+    const current = storedCompany();
+    stubIntuit();
+    const early = await qboFactory.forCompany(current.id);
+    const first = await qboFactory.forCompany(current.id);
+    await first.getCompanyInfo();
+    current.accessToken = encrypt('synthetic-new-session-access');
+    current.refreshToken = encrypt('synthetic-new-session-refresh');
+
+    await expect(early.getCompanyInfo()).rejects.toMatchObject({ code: 'QBO_AUTH' });
+    expect(decrypt(current.refreshToken!)).toBe('synthetic-new-session-refresh');
   });
 });
