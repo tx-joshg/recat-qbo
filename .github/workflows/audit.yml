@@ -1,0 +1,32 @@
+name: Dependency audit
+
+# Fails when a production dependency has a known advisory, so new ones show up
+# on the next PR or within a week instead of whenever someone happens to look.
+# Dev-only tooling (vitest, vite) is left out: it never ships in the image.
+on:
+  pull_request:
+    paths:
+      - package.json
+      - package-lock.json
+      - '*/package.json'
+      - .github/workflows/audit.yml
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 13 * * 1' # Mondays
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  npm-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - run: npm audit --omit=dev --audit-level=moderate

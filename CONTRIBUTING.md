@@ -40,9 +40,16 @@ To develop against real QuickBooks, create sandbox keys per
 ## Tests
 
 ```bash
-npm test              # server unit tests (vitest)
+npm test              # everything: server unit, server Postgres, client
+npm run test:unit     # server unit tests only
+npm run test:pg       # server Postgres suites only (needs TEST_DATABASE_URL)
+npm run test:client   # client tests only
 npm run typecheck     # all workspaces
 ```
+
+To run one file or test name, pass a filter to a single suite, for example
+`npm run test:unit -- writeback` or `npm run test:pg -- -t "lease"`. A filter
+on `npm test` would only reach the last suite in the chain.
 
 Add tests for anything touching the write-back path, suggestion pipeline,
 transfer detection, or splits math.
