@@ -200,8 +200,12 @@ Everything can be configured in the UI (setup wizard / Settings). Env vars are o
 | `TRUSTED_PROXY_IPS` | Optional comma-separated exact immediate reverse-proxy peer IPs. Empty (the default) trusts none and ignores `X-Forwarded-For` from direct or untrusted peers |
 | `SLACK_WEBHOOK_URL` | Optional digest notifications to Slack |
 | `DRY_RUN` | `true` = never write to QuickBooks, log payloads instead — applies to MCP writes too |
+| `TZ` | Time zone for the 02:00 reconcile and the digest hour (`DIGEST_HOUR`), e.g. `America/Chicago`. Defaults to UTC |
+| `LOG_RETENTION_DAYS` | Days to keep sync history and webhook payloads before the nightly prune deletes them (default 90) |
 
 Full list with comments in [.env.example](.env.example).
+
+`GET /healthz` returns 200 when the server can reach its database and 503 otherwise, or while it is shutting down. The Docker image uses it as its health check.
 
 The optional provider-neutral shadow decision core and the exact bookkeeping
 fields it can send to an external model are documented in

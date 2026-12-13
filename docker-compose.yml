@@ -34,6 +34,14 @@ services:
       ATTACHMENT_COMPANY_QUOTA_BYTES: ${ATTACHMENT_COMPANY_QUOTA_BYTES:-}
       ATTACHMENT_INSTANCE_QUOTA_BYTES: ${ATTACHMENT_INSTANCE_QUOTA_BYTES:-}
       ATTACHMENT_RETENTION_DAYS: ${ATTACHMENT_RETENTION_DAYS:-}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-}
+      DIGEST_HOUR: ${DIGEST_HOUR:-}
+      # Time zone for the 02:00 reconcile and the digest hour, e.g.
+      # America/Chicago. Defaults to UTC.
+      TZ: ${TZ:-UTC}
+    # The server drains in-flight requests and QuickBooks writes on SIGTERM for
+    # up to SHUTDOWN_TIMEOUT_MS (25s); give it room before Docker kills it.
+    stop_grace_period: 30s
     depends_on:
       db:
         condition: service_healthy

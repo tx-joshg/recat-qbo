@@ -8,7 +8,11 @@ import cookieParser from 'cookie-parser';
 import { env, isProd } from './env.js';
 import { errorMiddleware } from './lib/http.js';
 import { originCheck } from './middleware/auth.js';
-import { startJobs } from './jobs/scheduler.js';
+import { drainJobs, startJobs, stopJobs } from './jobs/scheduler.js';
+import { prisma } from './lib/prisma.js';
+import { installCrashLogging, installShutdownHandlers } from './lib/shutdown.js';
+import { securityHeaders } from './middleware/securityHeaders.js';
+import { createHealthRouter } from './routes/health.js';
 import { compileTrustedProxy } from './services/trustedProxy.js';
 import { authRouter } from './routes/auth.js';
 import { localAuthRouter } from './routes/localAuth.js';
@@ -52,9 +56,15 @@ import { createRecatMcpRequestHandler } from './mcp/server.js';
 import { MCP_SCHEMA_BOUNDS } from './mcp/schemaBounds.js';
 import { allowedOrigins } from './services/publicUrl.js';
 
+installCrashLogging();
+
 const app = express();
 app.set('trust proxy', compileTrustedProxy(env.TRUSTED_PROXY_IPS, env.TRUSTED_PROXY_HOP));
 app.disable('x-powered-by');
+
+app.use(securityHeaders);
+// Health checks first: no cookies, origin checks or rate limits in the way.
+app.use(createHealthRouter());
 
 app.use(cookieParser());
 
@@ -168,9 +178,18 @@ app.use(errorMiddleware);
 // made in the UI, dispatched per company by realmId (lib/qbo/factory.ts).
 // Users disconnect demo companies from Settings when they're done with them.
 
-app.listen(env.PORT, () => {
+const server = app.listen(env.PORT, () => {
   const dryRun = env.DRY_RUN ? ' · DRY RUN (no QBO writes)' : '';
   console.log(`[recat] listening on http://localhost:${env.PORT}${dryRun}`);
   console.log(`[recat] app URL: ${env.APP_URL}`);
   startJobs();
+});
+
+installShutdownHandlers({
+  server,
+  stopJobs,
+  drainJobs,
+  close: () => prisma.$disconnect(),
+  timeoutMs: env.SHUTDOWN_TIMEOUT_MS,
+  exit: (code) => process.exit(code),
 });

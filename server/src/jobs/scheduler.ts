@@ -20,6 +20,7 @@ import { recoverStuckAttachmentOperations } from '../services/attachments/operat
 import { runReceiptTick as processReceiptTick } from '../services/receipts/worker.js';
 import { resolvePublicUrl } from '../services/publicUrl.js';
 import { sweepQboTokenRevocations } from '../services/qboTokenRevocation.js';
+import { pruneOldRows } from '../services/retention.js';
 
 const TICK_MS = 60_000;
 const NIGHTLY_HOUR = 2;
@@ -27,7 +28,8 @@ const STUCK_POSTING_MS = 5 * 60 * 1000;
 const SLACK_TIMEOUT_MS = 10_000;
 
 let ticker: NodeJS.Timeout | null = null;
-const inFlight = new Set<string>();
+const inFlight = new Map<string, Promise<void>>();
+let currentTick: Promise<void> | null = null;
 let lastNightlyDate = '';
 let lastDigestDate = '';
 let receiptTickInFlight = false;
@@ -39,10 +41,11 @@ function dateKey(d: Date): string {
 /** Run one sync for a company unless one is already in flight for it. */
 function runSync(companyId: string, kind: SyncKind): void {
   if (inFlight.has(companyId)) return;
-  inFlight.add(companyId);
-  syncCompany(companyId, kind)
+  const run = syncCompany(companyId, kind)
+    .then(() => undefined)
     .catch((err) => console.error(`[jobs] ${kind} sync failed for ${companyId}:`, err))
     .finally(() => inFlight.delete(companyId));
+  inFlight.set(companyId, run);
 }
 
 // ---------------------------------------------------------------------------
@@ -162,7 +165,8 @@ async function pollTick(now: Date): Promise<void> {
 
 // ---------------------------------------------------------------------------
 // Nightly reconcile (02:00 server time) — full sweep catches txns fixed
-// directly inside QuickBooks (SUPERSEDED detection).
+// directly inside QuickBooks (SUPERSEDED detection) — then prunes tables that
+// would otherwise grow forever (services/retention.ts).
 // ---------------------------------------------------------------------------
 
 async function nightlyTick(now: Date): Promise<void> {
@@ -170,6 +174,7 @@ async function nightlyTick(now: Date): Promise<void> {
   const settled = await runDailyOnce('nightly', dateKey(now), async () => {
     const companies = await prisma.company.findMany({ where: { disconnectedAt: null } });
     for (const c of companies) runSync(c.id, 'nightly');
+    await pruneOldRows(now);
   });
   if (settled) lastNightlyDate = dateKey(now);
 }
@@ -283,7 +288,14 @@ export function startJobs(): void {
   runAttachmentCleanup().catch(() => console.error('[jobs] attachment cleanup failed'));
   runAgentTick().catch(() => console.error('[jobs] boot agent scheduler tick failed'));
   runReceiptTick().catch(() => console.error('[jobs] boot receipt scheduler tick failed'));
-  ticker = setInterval(() => void tick(), TICK_MS);
+  ticker = setInterval(() => {
+    // Ticks never overlap: a slow tick (a long receipt batch, a stalled
+    // database) makes the next one skip instead of stacking up.
+    if (currentTick !== null) return;
+    currentTick = tick().finally(() => {
+      currentTick = null;
+    });
+  }, TICK_MS);
   // Node should still exit cleanly if the server is stopped.
   ticker.unref();
   console.log(
@@ -296,5 +308,17 @@ export function stopJobs(): void {
   if (ticker !== null) {
     clearInterval(ticker);
     ticker = null;
+  }
+}
+
+/**
+ * Resolves once the tick in progress (if any) and every sync it started have
+ * finished. Call after stopJobs() during shutdown, so a sync that is writing
+ * to QuickBooks completes and records its result.
+ */
+export async function drainJobs(): Promise<void> {
+  if (currentTick !== null) await currentTick.catch(() => undefined);
+  while (inFlight.size > 0) {
+    await Promise.allSettled([...inFlight.values()]);
   }
 }
