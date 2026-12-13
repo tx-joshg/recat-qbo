@@ -3,7 +3,10 @@
 //
 // Flow: verify intuit-signature (HMAC-SHA256, base64) → respond 200
 // immediately → async: store the WebhookEvent, debounce 10s per realm, then
-// run a 'webhook' sync for each affected company. Payloads carry entity IDs
+// run a 'webhook' sync for each affected company. Events are marked processed
+// only when that sync succeeds. The debounce is in memory, so a restart can
+// drop a pending sync; webhook-mode companies therefore also get a slow
+// fallback poll from the scheduler. Payloads carry entity IDs
 // only, so the sync always re-fetches; events may be late or duplicated and
 // the sync upsert is idempotent.
 
@@ -49,12 +52,16 @@ async function runRealmSync(realmId: string): Promise<void> {
   pendingEventIds.delete(realmId);
   try {
     const company = await prisma.company.findUnique({ where: { realmId } });
+    let handled = true;
     if (company && company.disconnectedAt === null) {
-      await syncCompany(company.id, 'webhook');
+      // A failed sync leaves its events unprocessed; the scheduler's hourly
+      // fallback poll for webhook-mode companies (and the nightly sweep) picks
+      // the changes up, backing off while the connection is failing.
+      handled = (await syncCompany(company.id, 'webhook')).ok;
     } else {
       console.warn(`[webhooks] event for unknown/disconnected realm ${realmId} — skipped`);
     }
-    if (eventIds.length > 0) {
+    if (handled && eventIds.length > 0) {
       await prisma.webhookEvent.updateMany({
         where: { id: { in: eventIds } },
         data: { processed: true, processedAt: new Date() },
