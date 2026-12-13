@@ -52,6 +52,8 @@ export interface AppContextValue {
   role: Role | null;
 
   companies: CompanyDto[];
+  /** True once the company list has been fetched (even if it came back empty). */
+  companiesLoaded: boolean;
   refreshCompanies: () => Promise<void>;
   activeCompanyId: string | null;
   activeCompany: CompanyDto | null;
@@ -103,6 +105,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [sessionLoading, setSessionLoading] = useState(true);
 
   const [companies, setCompanies] = useState<CompanyDto[]>([]);
+  const [companiesLoaded, setCompaniesLoaded] = useState(false);
   const [activeCompanyId, setActiveCompanyIdState] = useState<string | null>(
     () => readPreference(COMPANY_KEY),
   );
@@ -144,11 +147,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const refreshCompanies = useCallback(async () => {
     const list = await companiesApi.list();
     setCompanies(list);
+    setCompaniesLoaded(true);
   }, []);
 
   useEffect(() => {
     if (!session) {
       setCompanies([]);
+      setCompaniesLoaded(false);
       return;
     }
     refreshCompanies().catch(() => {
@@ -313,6 +318,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     refDataCompanyRef.current = null;
     setSession(null);
     setCompanies([]);
+    setCompaniesLoaded(false);
     setAccounts([]);
     setTags([]);
     setTaxReadiness(null);
@@ -328,6 +334,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       signOut,
       role,
       companies,
+      companiesLoaded,
       refreshCompanies,
       activeCompanyId,
       activeCompany,
@@ -359,6 +366,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       signOut,
       role,
       companies,
+      companiesLoaded,
       refreshCompanies,
       activeCompanyId,
       activeCompany,
