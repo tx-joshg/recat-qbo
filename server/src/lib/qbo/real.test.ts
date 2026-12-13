@@ -382,6 +382,38 @@ describe('RealQboClient attachment HTTP seam', () => {
     });
   });
 
+  it('asks QuickBooks only for the attachments of the requested transaction', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      QueryResponse: { Attachable: [] },
+    })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await realClient().client.listAttachments({ qboType: 'Purchase', qboId: "P'1" });
+
+    const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
+    expect(url.searchParams.get('query')).toBe(
+      "select * from Attachable where AttachableRef.EntityRef.Type = 'purchase'"
+        + " and AttachableRef.EntityRef.value = 'P\\'1' startposition 1 maxresults 1000",
+    );
+  });
+
+  it('falls back to the full attachment list if QuickBooks refuses the filtered query', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        Fault: { Error: [{ code: '4000', Message: 'Error parsing query' }] },
+      }), { status: 400 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        QueryResponse: { Attachable: [rawAttachable({})] },
+      })));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(realClient().client.listAttachments({ qboType: 'Purchase', qboId: 'P1' }))
+      .resolves.toMatchObject([{ id: 'A1' }]);
+    const second = new URL(String(fetchMock.mock.calls[1]?.[0]));
+    expect(second.searchParams.get('query')).toBe('select * from Attachable startposition 1 maxresults 1000');
+  });
+
   it('lists exact transaction references without exposing temporary URLs', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
       QueryResponse: {

@@ -1024,6 +1024,11 @@ export interface RealQboClientOptions {
   rotateTokens?: (current: QboTokenSet) => Promise<QboTokenSet>;
 }
 
+/** Escape a value for a single-quoted QuickBooks query literal. */
+export function qboQueryLiteral(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
 export class RealQboClient implements QboClient {
   readonly realmId: string;
   private readonly base: string;
@@ -1484,7 +1489,24 @@ export class RealQboClient implements QboClient {
   }
 
   async listAttachments(ref: QboAttachmentRef): Promise<QboAttachable[]> {
-    const rows = await this.queryAll('select * from Attachable', 'Attachable');
+    // Ask QuickBooks for this transaction's attachments only, instead of every
+    // attachment in the company. The entity type is lower-cased, as Intuit's
+    // query examples use it. If QuickBooks refuses the filtered query, fall
+    // back to the full list once. Either way the exact-reference filter below
+    // stays the authority on what belongs to this transaction.
+    let rows: unknown[];
+    try {
+      rows = await this.queryAll(
+        'select * from Attachable'
+          + ` where AttachableRef.EntityRef.Type = '${qboQueryLiteral(ref.qboType.toLowerCase())}'`
+          + ` and AttachableRef.EntityRef.value = '${qboQueryLiteral(ref.qboId)}'`,
+        'Attachable',
+      );
+    } catch (err) {
+      if (!(err instanceof QboHttpError) || err.status !== 400) throw err;
+      console.warn('[qbo] filtered Attachable query was refused; listing all attachments instead');
+      rows = await this.queryAll('select * from Attachable', 'Attachable');
+    }
     return rows
       .map((row) => parseSupportedQboAttachable(row))
       .filter((attachment): attachment is QboAttachable =>
