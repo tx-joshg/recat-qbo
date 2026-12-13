@@ -12,6 +12,7 @@ import { isSmtpConfigured } from '../lib/mailer.js';
 import { prisma } from '../lib/prisma.js';
 import { devLoginAllowed, localAdminLockdown } from '../services/devLogin.js';
 import { BoundedRateLimiter } from '../mcp/rateLimit.js';
+import { isPrivateAddress } from '../services/trustedProxy.js';
 import {
   clearCookieOptionsFor,
   createSession,
@@ -58,6 +59,30 @@ export const magicLinkLimiter = new BoundedRateLimiter({
   maxKeys: 10_000,
 });
 
+// The per-minute limit alone still lets anyone mail a known address 300 times
+// an hour. This caps what one inbox can receive.
+export const magicLinkHourlyLimiter = new BoundedRateLimiter({
+  limit: 10,
+  windowMs: 60 * 60 * 1_000,
+  maxKeys: 10_000,
+});
+
+// Per source address, but only for public addresses. A private or loopback
+// req.ip is a reverse proxy, a container network or a LAN, where one address
+// can stand for everyone and a shared bucket would let one caller block
+// sign-in for the whole deployment (see above). A public address is a real
+// client: this stops one of them from spraying links at many inboxes.
+export const magicLinkSourceLimiter = new BoundedRateLimiter({
+  limit: 20,
+  windowMs: 10 * 60 * 1_000,
+  maxKeys: 10_000,
+});
+
+function magicLinkSourceKey(ip: string | undefined): string | null {
+  if (ip === undefined || ip === '' || isPrivateAddress(ip)) return null;
+  return ip;
+}
+
 export const authRouter = Router();
 
 // Always 200 {ok:true} — no user enumeration. First run (zero users in the
@@ -70,10 +95,18 @@ authRouter.post(
     // does no work — no lookup, no token, no mail — so it needs no slot.
     const { email } = validate(magicLinkBody)(req.body);
 
-    const limit = magicLinkLimiter.acquire(email);
-    if (!limit.allowed) {
-      res.setHeader('Retry-After', String(limit.retryAfterSeconds));
-      throw new HttpError(429, 'Too many requests — try again in a minute', 'RATE_LIMITED');
+    const source = magicLinkSourceKey(req.ip);
+    const limits = [
+      ...(source === null ? [] : [() => magicLinkSourceLimiter.acquire(source)]),
+      () => magicLinkLimiter.acquire(email),
+      () => magicLinkHourlyLimiter.acquire(email),
+    ];
+    for (const acquire of limits) {
+      const limit = acquire();
+      if (!limit.allowed) {
+        res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+        throw new HttpError(429, 'Too many requests — try again later', 'RATE_LIMITED');
+      }
     }
 
     let user = await prisma.user.findUnique({ where: { email } });

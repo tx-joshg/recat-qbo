@@ -41,6 +41,8 @@ import {
   type RawJournalEntry,
   type RawPurchase,
   type RawReport,
+  CDC_MAX_OBJECTS_PER_ENTITY,
+  CdcTruncatedError,
 } from './real.js';
 import { hashLineWriteContent } from './lineWrite.js';
 import { QboWriteSafetyError } from './writeSafety.js';
@@ -380,6 +382,20 @@ describe('RealQboClient attachment HTTP seam', () => {
     expect(fetchMock.mock.calls[2]?.[1]?.headers).toMatchObject({
       Authorization: 'Bearer fresh-access',
     });
+  });
+
+  it('refuses a CDC response that hit the per-entity cap so sync falls back to a full sweep', async () => {
+    const deleted = (n: number) => Array.from({ length: n }, (_, i) => ({ Id: String(i), status: 'Deleted' }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      CDCResponse: [{ QueryResponse: [{ Purchase: deleted(CDC_MAX_OBJECTS_PER_ENTITY) }, { Deposit: deleted(2) }] }],
+    }))));
+    await expect(realClient().client.changedSince('2026-12-13T00:00:00Z')).rejects.toBeInstanceOf(CdcTruncatedError);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      CDCResponse: [{ QueryResponse: [{ Purchase: deleted(CDC_MAX_OBJECTS_PER_ENTITY - 1) }] }],
+    }))));
+    const changed = await realClient().client.changedSince('2026-12-13T00:00:00Z');
+    expect(changed.deletedQboIds).toHaveLength(CDC_MAX_OBJECTS_PER_ENTITY - 1);
   });
 
   it('asks QuickBooks only for the attachments of the requested transaction', async () => {

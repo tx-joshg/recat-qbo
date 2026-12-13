@@ -1024,6 +1024,17 @@ export interface RealQboClientOptions {
   rotateTokens?: (current: QboTokenSet) => Promise<QboTokenSet>;
 }
 
+/** Intuit's per-entity cap on one Change Data Capture response. */
+export const CDC_MAX_OBJECTS_PER_ENTITY = 1000;
+
+/** A CDC response hit Intuit's per-entity cap and may be missing changes. */
+export class CdcTruncatedError extends Error {
+  constructor(readonly entity: string, readonly count: number) {
+    super(`QuickBooks CDC returned ${count} ${entity} changes, the per-response cap; some may be missing`);
+    this.name = 'CdcTruncatedError';
+  }
+}
+
 /** Escape a value for a single-quoted QuickBooks query literal. */
 export function qboQueryLiteral(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
@@ -1887,6 +1898,17 @@ export class RealQboClient implements QboClient {
     );
     const txns: QboTxn[] = [];
     const deletedQboIds: { qboType: string; qboId: string }[] = [];
+    // Intuit returns at most CDC_MAX_OBJECTS_PER_ENTITY changes per entity and
+    // says nothing when it stops there. A full block may have dropped changes,
+    // so refuse it: the caller (services/sync.ts) falls back to a full sweep.
+    for (const block of body.CDCResponse ?? []) {
+      for (const qr of block.QueryResponse ?? []) {
+        for (const entity of ['Purchase', 'Deposit', 'JournalEntry'] as const) {
+          const count = qr[entity]?.length ?? 0;
+          if (count >= CDC_MAX_OBJECTS_PER_ENTITY) throw new CdcTruncatedError(entity, count);
+        }
+      }
+    }
     for (const block of body.CDCResponse ?? []) {
       for (const qr of block.QueryResponse ?? []) {
         for (const p of qr.Purchase ?? []) {

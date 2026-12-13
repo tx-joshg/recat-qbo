@@ -16,6 +16,7 @@ import AutopilotCard from './settings/AutopilotCard';
 import ConnectionCard from './settings/ConnectionCard';
 import type { HoldingAccountOption } from './settings/ConnectionCard';
 import DensityCard from './settings/DensityCard';
+import DigestCard from './settings/DigestCard';
 import EmailCard from './settings/EmailCard';
 import HoverButton from './settings/HoverButton';
 import SuggestionsCard from './settings/SuggestionsCard';
@@ -277,6 +278,9 @@ export default function Settings() {
 
           {/* density (per-user, per-browser) */}
           <DensityCard />
+
+          {/* daily digest (per-user) */}
+          <DigestCard />
 
           {/* suggestions */}
           {settings && (
