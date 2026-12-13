@@ -13,12 +13,12 @@ import { prisma } from '../lib/prisma.js';
 import { devLoginAllowed, localAdminLockdown } from '../services/devLogin.js';
 import { BoundedRateLimiter } from '../mcp/rateLimit.js';
 import {
-  clearCookieOptions,
+  clearCookieOptionsFor,
   createSession,
   destroySession,
   requireUser,
   SESSION_COOKIE,
-  sessionCookieOptions,
+  sessionCookieOptionsFor,
   sessionTokenFromRequest,
 } from '../middleware/auth.js';
 import { consumeMagicLink, issueMagicLink } from '../services/magicLink.js';
@@ -189,7 +189,7 @@ authRouter.post(
       return;
     }
     const session = await createSession(consumed.user.id, { viaExposedLink: consumed.exposed });
-    res.cookie(SESSION_COOKIE, session.token, sessionCookieOptions);
+    res.cookie(SESSION_COOKIE, session.token, await sessionCookieOptionsFor(req));
     res.redirect(`${await resolvePublicUrl()}/`);
   }),
 );
@@ -199,7 +199,7 @@ authRouter.post(
   asyncHandler(async (req, res) => {
     const token = sessionTokenFromRequest(req.cookies);
     if (token) await destroySession(token);
-    res.clearCookie(SESSION_COOKIE, clearCookieOptions);
+    res.clearCookie(SESSION_COOKIE, await clearCookieOptionsFor(req));
     res.json({ ok: true });
   }),
 );

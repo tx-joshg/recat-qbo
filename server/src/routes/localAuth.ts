@@ -1,4 +1,4 @@
-import type { CookieOptions } from 'express';
+import type { CookieOptions, Request } from 'express';
 import { Router } from 'express';
 import { z } from 'zod';
 import type { AuthMethodsDto, SessionDto } from '@recat/shared';
@@ -7,7 +7,7 @@ import { asyncHandler, HttpError } from '../lib/http.js';
 import {
   createSession,
   SESSION_COOKIE,
-  sessionCookieOptions,
+  sessionCookieOptionsFor,
 } from '../middleware/auth.js';
 import {
   authenticateLocalAdmin,
@@ -31,7 +31,7 @@ export interface LocalAuthDependencies {
   authenticate(email: string, password: string): Promise<LocalAdminUser | null>;
   createSession(userId: string): Promise<{ token: string; expiresAt: Date }>;
   limiter: LocalLoginLimiter;
-  cookieOptions: CookieOptions;
+  cookieOptions(req: Request): Promise<CookieOptions>;
 }
 
 const realDependencies: LocalAuthDependencies = {
@@ -45,7 +45,7 @@ const realDependencies: LocalAuthDependencies = {
     LOCAL_LOGIN_MAX_FAILURES,
     loginLockoutWindowMs(env.TRUSTED_PROXY_HOP),
   ),
-  cookieOptions: sessionCookieOptions,
+  cookieOptions: sessionCookieOptionsFor,
 };
 
 export function createLocalAuthRouter(deps: LocalAuthDependencies = realDependencies): Router {
@@ -82,7 +82,7 @@ export function createLocalAuthRouter(deps: LocalAuthDependencies = realDependen
 
     deps.limiter.clear(source);
     const session = await deps.createSession(user.id);
-    res.cookie(SESSION_COOKIE, session.token, deps.cookieOptions);
+    res.cookie(SESSION_COOKIE, session.token, await deps.cookieOptions(req));
     const response: SessionDto = { user: toUserDto(user) };
     res.json(response);
   }));

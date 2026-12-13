@@ -1,34 +1,63 @@
 // Session auth: random tokens in an httpOnly cookie, stored SHA-256-hashed in
 // the Session table (a DB leak never exposes usable session tokens).
 
-import type { RequestHandler } from 'express';
+import type { CookieOptions, Request, RequestHandler } from 'express';
 import type { Role } from '@recat/shared';
 import type { User } from '../lib/db.js';
-import { env, isProd } from '../env.js';
+import { env } from '../env.js';
 import { randomToken, sha256Hex } from '../lib/crypto.js';
 import { asyncHandler, HttpError } from '../lib/http.js';
 import { prisma } from '../lib/prisma.js';
 import { devLoginAllowed } from '../services/devLogin.js';
-import { allowedOrigins } from '../services/publicUrl.js';
+import { allowedOrigins, resolvePublicUrl } from '../services/publicUrl.js';
 
 export const SESSION_COOKIE = 'recat_session';
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
-export const sessionCookieOptions = {
+/**
+ * Cookie attributes for the session cookie, without `secure`: that depends on
+ * how the request reached us, so use sessionCookieOptionsFor(req).
+ */
+const baseSessionCookieOptions = {
   httpOnly: true,
   sameSite: 'lax',
-  secure: isProd,
   path: '/',
-  maxAge: SESSION_TTL_MS,
 } as const;
 
+/**
+ * Whether the session cookie must be marked Secure for this request.
+ *
+ * Browsers silently drop a Secure cookie set over plain HTTP (localhost
+ * excepted), so tying this to NODE_ENV broke sign-in on every HTTP-only
+ * install: the Umbrel default http://umbrel.local:3019, or a LAN IP. Instead:
+ *  - the request arrived over HTTPS (directly, or via X-Forwarded-Proto from a
+ *    proxy listed in TRUSTED_PROXY_IPS, which `trust proxy` folds into
+ *    req.secure), or
+ *  - the configured public URL is https, so an HTTPS proxy we don't trust
+ *    (no TRUSTED_PROXY_IPS) still gets a Secure cookie.
+ * Either one is enough, so HTTPS deployments keep the Secure flag.
+ */
+export async function sessionCookieSecure(req: Pick<Request, 'secure'>): Promise<boolean> {
+  if (req.secure) return true;
+  try {
+    return new URL(await resolvePublicUrl()).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export async function sessionCookieOptionsFor(req: Pick<Request, 'secure'>): Promise<CookieOptions> {
+  return {
+    ...baseSessionCookieOptions,
+    secure: await sessionCookieSecure(req),
+    maxAge: SESSION_TTL_MS,
+  };
+}
+
 /** Same attributes minus maxAge, for res.clearCookie (must match to clear). */
-export const clearCookieOptions = {
-  httpOnly: true,
-  sameSite: 'lax',
-  secure: isProd,
-  path: '/',
-} as const;
+export async function clearCookieOptionsFor(req: Pick<Request, 'secure'>): Promise<CookieOptions> {
+  return { ...baseSessionCookieOptions, secure: await sessionCookieSecure(req) };
+}
 
 /**
  * `viaExposedLink` marks a session signed in through a magic link that was

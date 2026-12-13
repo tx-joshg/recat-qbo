@@ -28,7 +28,7 @@ function dependencies(overrides: Partial<LocalAuthDependencies> = {}): LocalAuth
     authenticate: vi.fn(async () => ADMIN),
     createSession: vi.fn(async () => ({ token: 'session-token', expiresAt: new Date(Date.now() + 60_000) })),
     limiter: new LocalLoginLimiter(),
-    cookieOptions: { httpOnly: true, sameSite: 'lax', secure: false, path: '/', maxAge: 60_000 },
+    cookieOptions: async () => ({ httpOnly: true, sameSite: 'lax', secure: false, path: '/', maxAge: 60_000 }),
     ...overrides,
   };
 }
