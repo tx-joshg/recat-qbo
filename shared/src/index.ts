@@ -411,6 +411,26 @@ export interface CompanyDto {
   connectedAt: string;
   disconnectedAt: string | null;
   lastSyncedAt: string | null;
+  connectionHealth: ConnectionHealthDto;
+}
+
+/**
+ * Whether background syncs for a company are working. `attention` means the
+ * connection has failed repeatedly (or in a way only a reconnect fixes) and
+ * the app should say so; `degraded` is a recent failure still being retried.
+ */
+export interface ConnectionHealthDto {
+  status: 'ok' | 'degraded' | 'attention';
+  /** Consecutive failed syncs. */
+  failureCount: number;
+  failingSince: string | null;
+  /** QboDiagnosticCode of the latest failure, or SYNC_FAILED. */
+  lastErrorCode: string | null;
+  /** True when retrying will not help: credentials must be reconnected. */
+  reconnectRequired: boolean;
+  lastAttemptAt: string | null;
+  /** When the scheduler will try again (null when the company is not polled). */
+  nextAttemptAt: string | null;
 }
 
 export interface AttachmentStoragePolicyDto {
@@ -763,6 +783,11 @@ export interface QboPreflightDto {
 
 export interface QboConnectionTestDto {
   ok: true;
+  /**
+   * True when the check also refreshed the saved credentials and stored the
+   * rotated set, proving the next access token can be obtained.
+   */
+  credentialsRefreshed: boolean;
   companyId: string;
   legalName: string;
   environment: QboEnv;

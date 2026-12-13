@@ -89,7 +89,7 @@ export interface TransactionPage extends Page<CompanyReadTransactionDto> {
   pendingCount: number;
 }
 
-export interface CompanyReadDto extends CompanyDto {
+export interface CompanyReadDto extends Omit<CompanyDto, 'connectionHealth'> {
   role: Role;
 }
 

@@ -49,6 +49,7 @@ import {
   qboFactory,
   revokeCapturedQboToken,
   testCompanyConnection,
+  resetTokenRotationStateForTests,
 } from './factory.js';
 import { MockQboClient, MOCK_REALM_BLUEBIRD, MOCK_REALM_HARBOR } from './mock.js';
 import { RealQboClient } from './real.js';
@@ -75,6 +76,7 @@ function companyRow(realmId: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetTokenRotationStateForTests();
   mocks.env.QBO_CLIENT_ID = 'configured-client-id';
   mocks.env.QBO_CLIENT_SECRET = 'configured-client-secret';
   mocks.env.QBO_ENVIRONMENT = 'production';
@@ -346,28 +348,39 @@ describe('getIntuitCredentialPreflight', () => {
 });
 
 describe('testCompanyConnection', () => {
-  it('uses a fresh token for one CompanyInfo call without a persistence write', async () => {
-    mocks.company.findUnique.mockResolvedValue({
-      ...companyRow(REAL_REALM),
-      id: 'company-1',
-      env: 'production',
+  function storedRow(overrides: Record<string, unknown> = {}) {
+    const current = { ...companyRow(REAL_REALM), id: 'company-1', env: 'production', ...overrides };
+    mocks.company.findUnique.mockImplementation(async () => ({ ...current }));
+    mocks.company.updateMany.mockImplementation(async ({ where, data }) => {
+      if (current.disconnectedAt !== null || current.accessToken !== where.accessToken
+        || current.refreshToken !== where.refreshToken) return { count: 0 };
+      Object.assign(current, data);
+      return { count: 1 };
     });
+    return current;
+  }
+
+  it('refreshes the saved credentials, stores the rotated set, then reads CompanyInfo with it', async () => {
+    // Access token still valid: the old check would have passed without ever
+    // exercising the refresh token (issue #148).
+    const current = storedRow();
     const getCompanyInfo = vi.spyOn(RealQboClient.prototype, 'getCompanyInfo');
     const listAccounts = vi.spyOn(RealQboClient.prototype, 'listAccounts');
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          CompanyInfo: { LegalName: 'Example Books LLC' },
-        }),
-        { status: 200 },
-      ),
-    );
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        access_token: 'rotated-access', refresh_token: 'rotated-refresh', expires_in: 3600,
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        CompanyInfo: { LegalName: 'Example Books LLC' },
+      }), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await testCompanyConnection('company-1');
 
     expect(result).toMatchObject({
       ok: true,
+      credentialsRefreshed: true,
       companyId: 'company-1',
       legalName: 'Example Books LLC',
       environment: 'production',
@@ -376,91 +389,50 @@ describe('testCompanyConnection', () => {
     expect(Date.parse(result.checkedAt)).not.toBeNaN();
     expect(getCompanyInfo).toHaveBeenCalledTimes(1);
     expect(listAccounts).not.toHaveBeenCalled();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/companyinfo/');
-    expect(mocks.company.update).not.toHaveBeenCalled();
-  });
-
-  it('persists rotated tokens when an expired token refreshes before CompanyInfo', async () => {
-    mocks.company.findUnique.mockResolvedValue({
-      ...companyRow(REAL_REALM),
-      id: 'company-1',
-      env: 'production',
-      tokenExpiresAt: new Date(Date.now() - 1),
-    });
-    const getCompanyInfo = vi.spyOn(RealQboClient.prototype, 'getCompanyInfo');
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            access_token: 'rotated-access',
-            refresh_token: 'rotated-refresh',
-            expires_in: 3600,
-          }),
-          { status: 200 },
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            CompanyInfo: { LegalName: 'Example Books LLC' },
-          }),
-          { status: 200 },
-        ),
-      );
-    vi.stubGlobal('fetch', fetchMock);
-
-    await testCompanyConnection('company-1');
-
-    expect(getCompanyInfo).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/tokens/bearer');
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain('/companyinfo/');
-    expect(mocks.company.updateMany).toHaveBeenCalledTimes(1);
-    const data = mocks.company.updateMany.mock.calls[0]?.[0].data;
-    expect(decrypt(data.accessToken)).toBe('rotated-access');
-    expect(decrypt(data.refreshToken)).toBe('rotated-refresh');
+    expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get('Authorization')).toBe('Bearer rotated-access');
+    expect(decrypt(current.accessToken!)).toBe('rotated-access');
+    expect(decrypt(current.refreshToken!)).toBe('rotated-refresh');
   });
 
-  it('persists rotated tokens when CompanyInfo gets a 401 and retries', async () => {
-    mocks.company.findUnique.mockResolvedValue({
-      ...companyRow(REAL_REALM),
-      id: 'company-1',
-      env: 'production',
-    });
-    const getCompanyInfo = vi.spyOn(RealQboClient.prototype, 'getCompanyInfo');
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response('', { status: 401 }))
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            access_token: 'retry-access',
-            refresh_token: 'retry-refresh',
-            expires_in: 3600,
-          }),
-          { status: 200 },
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            CompanyInfo: { LegalName: 'Example Books LLC' },
-          }),
-          { status: 200 },
-        ),
-      );
+  it('reports a refused refresh with its diagnostic reason and leaves the stored tokens alone', async () => {
+    const current = storedRow();
+    const before = { accessToken: current.accessToken, refreshToken: current.refreshToken };
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
+      error: 'invalid_grant', error_description: 'Incorrect or invalid refresh token',
+    }), { status: 400 }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await testCompanyConnection('company-1');
+    await expect(testCompanyConnection('company-1')).rejects.toMatchObject({
+      code: 'QBO_AUTH',
+      reason: 'AUTHORIZATION_EXPIRED',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(current).toMatchObject(before);
+  });
 
-    expect(getCompanyInfo).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(mocks.company.updateMany).toHaveBeenCalledTimes(1);
-    const data = mocks.company.updateMany.mock.calls[0]?.[0].data;
-    expect(decrypt(data.accessToken)).toBe('retry-access');
-    expect(decrypt(data.refreshToken)).toBe('retry-refresh');
+  it('persists the newest rotation when CompanyInfo gets a 401 after the check refresh', async () => {
+    const current = storedRow();
+    let grants = 0;
+    let reads = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes('/tokens/bearer')) {
+        grants += 1;
+        return new Response(JSON.stringify({ access_token: `access-${grants}`,
+          refresh_token: `refresh-${grants}`, expires_in: 3600 }), { status: 200 });
+      }
+      reads += 1;
+      return reads === 1
+        ? new Response('', { status: 401 })
+        : new Response(JSON.stringify({ CompanyInfo: { LegalName: 'Example Books LLC' } }), { status: 200 });
+    }));
+
+    await expect(testCompanyConnection('company-1')).resolves.toMatchObject({ legalName: 'Example Books LLC' });
+
+    expect(grants).toBe(2);
+    expect(decrypt(current.refreshToken!)).toBe('refresh-2');
   });
 
   it('keeps demo companies on the existing mock-client path', async () => {
@@ -535,5 +507,76 @@ describe('inspectAuthorizedConnection', () => {
       refreshToken: 'inspection-refresh',
     });
     expect(mocks.company.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('per-company token rotation', () => {
+  function storedCompany() {
+    const current = { ...companyRow(REAL_REALM), tokenExpiresAt: new Date(Date.now() + 60_000) };
+    mocks.company.findUnique.mockImplementation(async () => ({ ...current }));
+    mocks.company.updateMany.mockImplementation(async ({ where, data }) => {
+      if (current.disconnectedAt !== null || current.accessToken !== where.accessToken
+        || current.refreshToken !== where.refreshToken) return { count: 0 };
+      Object.assign(current, data);
+      return { count: 1 };
+    });
+    return current;
+  }
+
+  function stubIntuit() {
+    let grants = 0;
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes('/tokens/bearer')) {
+        grants += 1;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return new Response(JSON.stringify({ access_token: `synthetic-access-${grants}`,
+          refresh_token: `synthetic-refresh-${grants}`, expires_in: 3600 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ CompanyInfo: { LegalName: 'Synthetic ledger' } }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return { fetchMock, grants: () => grants };
+  }
+
+  it('shares one refresh between clients that start inside the pre-expiry window', async () => {
+    const current = storedCompany();
+    const intuit = stubIntuit();
+    const [a, b, c] = await Promise.all([1, 2, 3].map(() => qboFactory.forCompany(current.id)));
+
+    const results = await Promise.all([a!, b!, c!].map((client) => client.getCompanyInfo()));
+
+    expect(results.map((r) => r.legalName)).toEqual(['Synthetic ledger', 'Synthetic ledger', 'Synthetic ledger']);
+    expect(intuit.grants()).toBe(1);
+    expect(decrypt(current.refreshToken!)).toBe('synthetic-refresh-1');
+    for (const call of intuit.fetchMock.mock.calls.filter(([url]) => String(url).includes('/companyinfo/'))) {
+      expect(new Headers(call[1]?.headers).get('Authorization')).toBe('Bearer synthetic-access-1');
+    }
+  });
+
+  it('lets a client built before a finished rotation continue with the stored tokens', async () => {
+    const current = storedCompany();
+    const intuit = stubIntuit();
+    const early = await qboFactory.forCompany(current.id);
+    const first = await qboFactory.forCompany(current.id);
+    await first.getCompanyInfo();
+    expect(intuit.grants()).toBe(1);
+
+    await expect(early.getCompanyInfo()).resolves.toMatchObject({ legalName: 'Synthetic ledger' });
+
+    expect(intuit.grants()).toBe(1);
+    expect(decrypt(current.refreshToken!)).toBe('synthetic-refresh-1');
+  });
+
+  it('still fails closed when a reconnect replaces tokens after a rotation', async () => {
+    const current = storedCompany();
+    stubIntuit();
+    const early = await qboFactory.forCompany(current.id);
+    const first = await qboFactory.forCompany(current.id);
+    await first.getCompanyInfo();
+    current.accessToken = encrypt('synthetic-new-session-access');
+    current.refreshToken = encrypt('synthetic-new-session-refresh');
+
+    await expect(early.getCompanyInfo()).rejects.toMatchObject({ code: 'QBO_AUTH' });
+    expect(decrypt(current.refreshToken!)).toBe('synthetic-new-session-refresh');
   });
 });

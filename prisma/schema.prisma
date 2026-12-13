@@ -204,6 +204,13 @@ model Company {
   connectedAt       DateTime      @default(now())
   disconnectedAt    DateTime?
   lastSyncedAt      DateTime?
+  /// Start of the most recent sync attempt, successful or not.
+  lastSyncAttemptAt DateTime?
+  /// Consecutive failed syncs; reset by a successful sync or a reconnect.
+  syncFailureCount  Int           @default(0)
+  syncFailingSince  DateTime?
+  /// QboDiagnosticCode of the latest failure, or SYNC_FAILED. Never a raw message.
+  lastSyncErrorCode String?
   taxReferenceRefreshedAt DateTime?
   taxUsingSalesTax        Boolean?
   taxSupportStatus        String        @default("needs_setup")

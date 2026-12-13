@@ -28,6 +28,7 @@ import {
 } from '../lib/qbo/factory.js';
 import { MOCK_REALM_BLUEBIRD, MOCK_REALM_HARBOR, resolveMockRealmId } from '../lib/qbo/mock.js';
 import { requireInstanceAdmin, requireUser } from '../middleware/auth.js';
+import { clearedSyncHealth } from '../services/connectionHealth.js';
 import { installDemoFinancials } from '../services/demoFinancials.js';
 import { resolvePublicUrl } from '../services/publicUrl.js';
 
@@ -220,6 +221,9 @@ qboOauthRouter.get(
           where: { id: existing.id },
           data: {
             ...tokenData,
+            // Fresh credentials: start the failure streak over so polling
+            // resumes on the normal interval instead of waiting out a backoff.
+            ...clearedSyncHealth,
             disconnectedAt: null,
             qboTokenRevocations: { deleteMany: {} },
             legalName: inspected.info.legalName,
