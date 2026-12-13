@@ -44,7 +44,7 @@ describe('digest scoping', () => {
 
   it('adds the opt-out hint to emails only', () => {
     const lines = ['3 transactions waiting in Acme'];
-    expect(digestText(lines, 'https://recat.example', { email: true })).toContain('turn off the daily digest in Settings');
+    expect(digestText(lines, 'https://recat.example', { email: true })).toContain('turn off "Daily digest email" in your account menu');
     expect(digestText(lines, 'https://recat.example', { email: false })).toBe(
       '3 transactions waiting in Acme\n\nCategorize them: https://recat.example',
     );

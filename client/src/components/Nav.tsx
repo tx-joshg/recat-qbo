@@ -7,6 +7,7 @@ import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { isDemoRealmId } from '@recat/shared';
 import type { Role, UserDto } from '@recat/shared';
 import { useApp } from '../state/AppContext';
+import DigestMenuToggle from './DigestMenuToggle';
 
 interface Tab {
   label: string;
@@ -469,7 +470,7 @@ export default function Nav() {
                     position: 'absolute',
                     right: 0,
                     top: 'calc(100% + 8px)',
-                    width: 200,
+                    width: 240,
                     background: 'var(--card)',
                     border: '1px solid var(--bd)',
                     borderRadius: 10,
@@ -487,6 +488,7 @@ export default function Nav() {
                       {session.isInstanceAdmin ? 'instance admin' : (role ?? 'no access')} · {session.email}
                     </span>
                   </span>
+                  <DigestMenuToggle padding="11px 16px" />
                   <button
                     onClick={() => {
                       setUserMenu(false);
@@ -724,6 +726,7 @@ export default function Nav() {
               </span>
             </span>
           </div>
+          <DigestMenuToggle padding="11px 18px" />
           <button
             onClick={() => {
               setMobileMenu(false);

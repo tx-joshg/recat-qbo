@@ -1,7 +1,7 @@
 // Daily digest content, scoped per recipient. Each user hears only about the
 // companies they can open: their memberships, or every company for an
 // instance admin (who implicitly holds the admin role everywhere). Users who
-// opted out in Settings get nothing. The Slack webhook is configured by an
+// opted out (account menu) get nothing. The Slack webhook is configured by an
 // instance admin for the whole instance, so it still covers every company.
 
 import { connectionHealthDigestLines } from './connectionHealth.js';
@@ -32,7 +32,7 @@ export function digestText(
 ): string | null {
   if (lines.length === 0) return null;
   const text = `${lines.join('\n')}\n\nCategorize them: ${url}`;
-  return options.email ? `${text}\n\nTo stop these emails, turn off the daily digest in Settings.` : text;
+  return options.email ? `${text}\n\nTo stop these emails, turn off "Daily digest email" in your account menu (your initials, top right).` : text;
 }
 
 export function companiesFor<T extends { id: string }>(
