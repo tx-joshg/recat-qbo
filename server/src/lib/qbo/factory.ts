@@ -255,6 +255,11 @@ async function sharedRotation(
   if (adopted && adopted.tokens.expiresAt - Date.now() > TOKEN_ADOPT_MARGIN_MS) return adopted;
   if (adopted) return sharedRotation(companyId, adopted.persisted, adopted.tokens);
 
+  return forcedRotation(companyId, from, current);
+}
+
+/** Always performs a grant (joining one already in flight for this generation). */
+function forcedRotation(companyId: string, from: PersistedGeneration, current: QboTokenSet): Promise<Rotation> {
   const key = generationKey(companyId, from);
   let rotation = rotationsInFlight.get(key);
   if (!rotation) {
@@ -306,12 +311,37 @@ async function clientForCompany(company: Company): Promise<QboClient> {
   });
 }
 
+/**
+ * Saved-credential diagnostic (issue #148). Reading CompanyInfo alone only
+ * proves the current access token works; a broken refresh token or app
+ * credential would surface an hour later. For a real company this first
+ * refreshes with the saved credentials and stores the rotated set (shared with
+ * any rotation already in flight), then reads CompanyInfo with the new token.
+ */
 export async function testCompanyConnection(companyId: string): Promise<QboConnectionTestDto> {
-  const company = await loadCompany(companyId);
+  let company = await loadCompany(companyId);
+  const demo = isMockRealmId(company.realmId);
+  if (!demo) {
+    if (!company.accessToken || !company.refreshToken) {
+      throw new QboAuthError(`Company "${company.nickname}" has no QuickBooks tokens — reconnect required`);
+    }
+    const { decrypt } = await import('../crypto.js');
+    await forcedRotation(
+      company.id,
+      { accessToken: company.accessToken, refreshToken: company.refreshToken },
+      {
+        accessToken: decrypt(company.accessToken),
+        refreshToken: decrypt(company.refreshToken),
+        expiresAt: company.tokenExpiresAt?.getTime() ?? 0,
+      },
+    );
+    company = await loadCompany(companyId);
+  }
   const client = await clientForCompany(company);
   const info = await client.getCompanyInfo();
   return {
     ok: true,
+    credentialsRefreshed: !demo,
     companyId: company.id,
     legalName: info.legalName,
     environment: company.env as QboConnectionTestDto['environment'],

@@ -18,6 +18,7 @@ import { parseConnectRequest } from '../lib/connectRequest.js';
 import { asyncHandler, HttpError, validate } from '../lib/http.js';
 import { prisma } from '../lib/prisma.js';
 import { classifyQboFailure } from '../lib/qbo/diagnostics.js';
+import { connectionHealthOf } from '../services/connectionHealth.js';
 import { hasIntuitCredentials, qboFactory, testCompanyConnection } from '../lib/qbo/factory.js';
 import { requireInstanceAdmin, requireRole, requireUser } from '../middleware/auth.js';
 import { withCompany } from '../middleware/company.js';
@@ -62,6 +63,7 @@ export function toCompanyDto(c: Company): CompanyDto {
     connectedAt: c.connectedAt.toISOString(),
     disconnectedAt: c.disconnectedAt?.toISOString() ?? null,
     lastSyncedAt: c.lastSyncedAt?.toISOString() ?? null,
+    connectionHealth: connectionHealthOf(c),
   };
 }
 

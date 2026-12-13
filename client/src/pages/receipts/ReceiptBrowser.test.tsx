@@ -42,6 +42,7 @@ vi.mock('../../state/AppContext', () => ({
 }));
 
 vi.mock('../../components/Nav', () => ({ default: () => null }));
+vi.mock('../../components/ConnectionHealthBanner', () => ({ default: () => null }));
 vi.mock('../../components/Toast', () => ({ default: () => null }));
 
 import ReceiptBrowser from './ReceiptBrowser';

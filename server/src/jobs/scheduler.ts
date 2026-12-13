@@ -13,6 +13,7 @@ import {
   startAgentScheduler,
   stopAgentScheduler,
 } from '../services/agent/scheduler.js';
+import { connectionHealthDigestLines, isScheduledSyncDue } from '../services/connectionHealth.js';
 import { syncCompany, type SyncKind } from '../services/sync.js';
 import { runAttachmentCleanup } from '../services/attachments/cleanup.js';
 import { recoverStuckAttachmentOperations } from '../services/attachments/operations.js';
@@ -150,13 +151,12 @@ async function runDailyOnce(
 // ---------------------------------------------------------------------------
 
 async function pollTick(now: Date): Promise<void> {
-  const companies = await prisma.company.findMany({
-    where: { syncMode: 'polling', disconnectedAt: null },
-  });
+  // Webhook-mode companies are included on a slow fallback interval, and a
+  // failing company backs off instead of retrying every tick (see
+  // services/connectionHealth.ts).
+  const companies = await prisma.company.findMany({ where: { disconnectedAt: null } });
   for (const c of companies) {
-    const intervalMs = Math.max(c.pollIntervalMin, 1) * 60_000;
-    const due = c.lastSyncedAt === null || now.getTime() - c.lastSyncedAt.getTime() >= intervalMs;
-    if (due) runSync(c.id, 'poll');
+    if (isScheduledSyncDue(c, now)) runSync(c.id, 'poll');
   }
 }
 
@@ -185,7 +185,7 @@ async function digestTick(now: Date): Promise<void> {
 
 async function sendDigest(): Promise<void> {
   const companies = await prisma.company.findMany({ where: { disconnectedAt: null } });
-  const lines: string[] = [];
+  const lines: string[] = connectionHealthDigestLines(companies);
   for (const c of companies) {
     const count = await prisma.transaction.count({ where: { companyId: c.id, status: 'PENDING' } });
     if (count > 0) {

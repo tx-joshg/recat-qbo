@@ -10,6 +10,13 @@ import { useApp } from '../../state/AppContext';
 import { readQboCallbackFailure } from '../qboDiagnostics';
 import { errMsg, fmtLongDate, fmtTxnCount, fmtWhen } from './format';
 import HoverButton from './HoverButton';
+import { connectionProblem } from '../../components/ConnectionHealthBanner';
+
+function fmtNextTry(iso: string): string {
+  const d = new Date(iso);
+  if (d.getTime() <= Date.now()) return 'within a minute';
+  return `at ${d.toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`;
+}
 
 /** TODO(server): GET /api/companies/:id/holding-account-options — helper missing from lib/api.ts. */
 export interface HoldingAccountOption {
@@ -113,12 +120,18 @@ export default function ConnectionCard({
     qboDiagnostics
       .testConnection(company.id)
       .then((result) => {
-        const demoNote =
-          result.mode === 'demo' ? ' (demo data; Intuit credentials were not tested)' : '';
+        const note =
+          result.mode === 'demo'
+            ? ' (demo data; Intuit credentials were not tested)'
+            : result.credentialsRefreshed
+              ? '. The saved credentials refreshed and the new tokens were stored.'
+              : '';
         setConnectionTest({
           status: 'success',
-          message: `Connection healthy — ${result.legalName}${demoNote}`,
+          message: `Connection healthy — ${result.legalName}${note}`,
         });
+        // A healthy refresh can clear a reconnect-required banner on the next sync.
+        refreshCompanies().catch(() => undefined);
       })
       .catch((error: unknown) => {
         const code = error instanceof ApiError ? error.code : undefined;
@@ -441,6 +454,26 @@ export default function ConnectionCard({
             </select>
             · last sync {company.lastSyncedAt ? fmtWhen(company.lastSyncedAt) : 'never'}
           </div>
+          {!disconnected && connectionProblem(company) && (
+            <div
+              role="status"
+              style={{
+                marginTop: 10,
+                border: '1px solid var(--erD)',
+                background: 'var(--erB)',
+                color: 'var(--erT)',
+                borderRadius: 8,
+                padding: '8px 12px',
+                fontSize: 13.5,
+                lineHeight: 1.5,
+              }}
+            >
+              {connectionProblem(company)}
+              {company.connectionHealth.nextAttemptAt &&
+                !company.connectionHealth.reconnectRequired &&
+                ` Next automatic try ${fmtNextTry(company.connectionHealth.nextAttemptAt)}.`}
+            </div>
+          )}
           <HoverButton
             onClick={syncNow}
             disabled={syncing}

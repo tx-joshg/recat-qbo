@@ -19,6 +19,7 @@ import {
   type EntityLeaseFenceDb,
   type EntityLeaseKey,
 } from './entityLease.js';
+import { recordSyncAttempt, recordSyncFailure, recordSyncSuccess } from './connectionHealth.js';
 import { refreshSuggestions } from './suggestions.js';
 import { postTransaction } from './writeback.js';
 
@@ -227,6 +228,7 @@ async function runSyncCompany(
   const startedAt = new Date();
   const company = await prisma.company.findUnique({ where: { id: companyId } });
   if (!company) throw new Error(`Company ${companyId} not found`);
+  await recordSyncAttempt(companyId, startedAt).catch(() => undefined);
 
   try {
     const { qboFactory } = await import('../lib/qbo/factory.js');
@@ -506,7 +508,7 @@ async function runSyncCompany(
     }
 
     // ---- 7. bookkeeping ----
-    await prisma.company.update({ where: { id: companyId }, data: { lastSyncedAt: startedAt } });
+    await recordSyncSuccess(company, startedAt);
     let message = buildMessage(created, dropped, autoPosted, accounts.length);
     if (taxDiagnostic) message += ` — ${taxDiagnostic}`;
     if (autoPostFailures.length > 0) {
@@ -519,6 +521,7 @@ async function runSyncCompany(
     await prisma.syncLog
       .create({ data: { companyId, kind, ok: false, message } })
       .catch(() => undefined);
+    await recordSyncFailure(companyId, startedAt, err).catch(() => undefined);
     // The setup wizard needs the initial sync to fail loudly; scheduled syncs
     // report through the sync log instead of crashing the scheduler.
     if (kind === 'initial') throw err;

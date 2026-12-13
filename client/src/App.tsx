@@ -4,6 +4,7 @@ import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import type { Role } from '@recat/shared';
 import { useApp } from './state/AppContext';
 import Nav from './components/Nav';
+import ConnectionHealthBanner from './components/ConnectionHealthBanner';
 import Toast from './components/Toast';
 import ErrorBoundary from './components/ErrorBoundary';
 import Login from './pages/Login';
@@ -28,6 +29,7 @@ function AppLayout() {
   return (
     <>
       <Nav />
+      <ConnectionHealthBanner />
       <div key={activeCompanyId ?? 'no-company'}>
         <ErrorBoundary resetKey={pathname}>
           <Suspense fallback={null}>
