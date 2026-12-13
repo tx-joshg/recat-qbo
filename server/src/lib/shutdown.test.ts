@@ -69,11 +69,18 @@ describe('graceful shutdown', () => {
     expect(d.exit).toHaveBeenCalledWith(0);
   });
 
-  it('exits 1 when work outlasts the deadline', async () => {
+  it('exits 1 without waiting on cleanup when work outlasts the deadline', async () => {
     const { server } = await startServer((_req, res) => res.end());
     const d = deps(server, { drainJobs: () => new Promise(() => {}), timeoutMs: 50 });
     await shutdown(d, 'SIGTERM');
-    expect(d.close).toHaveBeenCalledOnce();
+    expect(d.close).not.toHaveBeenCalled();
+    expect(d.exit).toHaveBeenCalledWith(1);
+  });
+
+  it('bounds cleanup by the same deadline', async () => {
+    const { server } = await startServer((_req, res) => res.end());
+    const d = deps(server, { close: () => new Promise(() => {}), timeoutMs: 100 });
+    await shutdown(d, 'SIGTERM');
     expect(d.exit).toHaveBeenCalledWith(1);
   });
 

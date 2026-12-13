@@ -30,6 +30,13 @@ const SLACK_TIMEOUT_MS = 10_000;
 let ticker: NodeJS.Timeout | null = null;
 const inFlight = new Map<string, Promise<void>>();
 let currentTick: Promise<void> | null = null;
+/** Boot-time recovery and first ticks, which run outside the ticker. */
+const bootWork = new Set<Promise<unknown>>();
+
+function trackBoot(work: Promise<unknown>): void {
+  const tracked = work.finally(() => bootWork.delete(tracked));
+  bootWork.add(tracked);
+}
 let lastNightlyDate = '';
 let lastDigestDate = '';
 let receiptTickInFlight = false;
@@ -280,14 +287,15 @@ async function tick(): Promise<void> {
 export function startJobs(): void {
   if (ticker !== null) return;
   startAgentScheduler();
-  sweepQboTokenRevocations().catch(() => console.error('[jobs] boot disconnect revocation recovery failed'));
+  // Tracked so a shutdown during boot waits for them too (drainJobs).
+  trackBoot(sweepQboTokenRevocations().catch(() => console.error('[jobs] boot disconnect revocation recovery failed')));
   // Boot sweep: recover anything a previous process left mid-post.
-  sweepStuckPosting().catch((err) => console.error('[jobs] boot stuck-POSTING sweep failed:', err));
-  recoverStuckAttachmentOperations()
-    .catch(() => console.error('[jobs] attachment recovery failed'));
-  runAttachmentCleanup().catch(() => console.error('[jobs] attachment cleanup failed'));
-  runAgentTick().catch(() => console.error('[jobs] boot agent scheduler tick failed'));
-  runReceiptTick().catch(() => console.error('[jobs] boot receipt scheduler tick failed'));
+  trackBoot(sweepStuckPosting().catch((err) => console.error('[jobs] boot stuck-POSTING sweep failed:', err)));
+  trackBoot(recoverStuckAttachmentOperations()
+    .catch(() => console.error('[jobs] attachment recovery failed')));
+  trackBoot(runAttachmentCleanup().catch(() => console.error('[jobs] attachment cleanup failed')));
+  trackBoot(runAgentTick().catch(() => console.error('[jobs] boot agent scheduler tick failed')));
+  trackBoot(runReceiptTick().catch(() => console.error('[jobs] boot receipt scheduler tick failed')));
   ticker = setInterval(() => {
     // Ticks never overlap: a slow tick (a long receipt batch, a stalled
     // database) makes the next one skip instead of stacking up.
@@ -312,11 +320,12 @@ export function stopJobs(): void {
 }
 
 /**
- * Resolves once the tick in progress (if any) and every sync it started have
- * finished. Call after stopJobs() during shutdown, so a sync that is writing
+ * Resolves once boot-time work, the tick in progress (if any) and every sync
+ * they started have finished. Call after stopJobs() during shutdown, so a sync that is writing
  * to QuickBooks completes and records its result.
  */
 export async function drainJobs(): Promise<void> {
+  await Promise.allSettled([...bootWork]);
   if (currentTick !== null) await currentTick.catch(() => undefined);
   while (inFlight.size > 0) {
     await Promise.allSettled([...inFlight.values()]);

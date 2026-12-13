@@ -73,13 +73,17 @@ export async function shutdown(deps: ShutdownDeps, signal: string): Promise<void
   await Promise.race([drained, deadline]);
 
   if (timedOut) {
+    // Past the deadline, exit without waiting on cleanup: closing the pool
+    // can itself wait on the stalled work.
     log('[recat] shutdown deadline reached with work still running, exiting');
     deps.server.closeAllConnections();
-  } else {
-    log('[recat] in-flight work finished');
+    deps.exit(1);
+    return;
   }
+  log('[recat] in-flight work finished');
   try {
-    await deps.close();
+    // Cleanup gets whatever is left of the deadline, no more.
+    await Promise.race([deps.close(), deadline]);
   } catch (err) {
     console.error('[recat] error while closing resources during shutdown:', err);
   }
