@@ -9,7 +9,7 @@ import { createRowStageCoordinator, sameDesired, type DesiredStage, type RowStag
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   isQboHoldingAccountName,
   type ActiveCategorizationAttemptDto,
@@ -213,8 +213,44 @@ function centsLabel(cents: number): string {
 
 // ---------------------------------------------------------------------------
 
+/** Shown instead of "All caught up" when the Queue cannot be watching anything. */
+function SetupEmptyState({ title, body, to, action, compact }: {
+  title: string;
+  body: string;
+  to?: string;
+  action?: string;
+  compact?: boolean;
+}) {
+  return (
+    <div role="status" style={{ padding: compact ? '48px 16px' : '64px 20px', textAlign: 'center' }}>
+      <div style={{ fontFamily: "'Spectral',serif", fontSize: compact ? 19 : 21, fontWeight: 500 }}>
+        {title}
+      </div>
+      <div style={{ fontSize: 14, color: 'var(--fnt)', margin: '6px auto 0', maxWidth: 440 }}>
+        {body}
+      </div>
+      {to && action && (
+        <Link
+          to={to}
+          style={{
+            display: 'inline-block',
+            marginTop: 16,
+            color: 'var(--acc)',
+            fontWeight: 600,
+            fontSize: 14,
+          }}
+        >
+          {action}
+        </Link>
+      )}
+    </div>
+  );
+}
+
 export default function Queue() {
   const {
+    session,
+    companiesLoaded,
     activeCompany,
     activeCompanyId,
     role,
@@ -2148,6 +2184,8 @@ export default function Queue() {
     );
   };
 
+  const noHoldingAccounts = !!activeCompany && activeCompany.holdingAccountIds.length === 0;
+
   const errLine = (v: RowView, marginTop: number) =>
     errOpenId === v.t.id && v.state === 'error' ? (
       <span style={{ display: 'block', fontSize: 12.5, color: 'var(--erT)', marginTop }}>
@@ -2245,7 +2283,7 @@ export default function Queue() {
         />
       )}
 
-      {taxReadiness?.status !== 'ready' && (
+      {activeCompany && taxReadiness?.status !== 'ready' && (
         <div
           role="status"
           style={{
@@ -2264,8 +2302,19 @@ export default function Queue() {
         </div>
       )}
 
+      {companiesLoaded && !activeCompany && (
+        <SetupEmptyState
+          title="No QuickBooks company connected"
+          body={session?.isInstanceAdmin
+            ? 'Connect a QuickBooks company to start categorizing transactions.'
+            : 'You are not a member of any company yet. Ask an admin to add you.'}
+          to={session?.isInstanceAdmin ? '/setup' : undefined}
+          action="Connect QuickBooks"
+        />
+      )}
+
       {/* desktop table */}
-      {!isMobile && (
+      {activeCompany && !isMobile && (
         <div
           style={{
             border: '1px solid var(--bd2)',
@@ -2518,7 +2567,15 @@ export default function Queue() {
                 </Fragment>
               );
             })}
-            {loaded && vis.length === 0 && (
+            {loaded && vis.length === 0 && noHoldingAccounts && (
+              <SetupEmptyState
+                title="No holding accounts selected"
+                body="Recat isn't watching any accounts yet, so nothing will land here. Choose the holding accounts to watch in Settings."
+                to={role === 'admin' ? '/settings' : undefined}
+                action="Choose holding accounts"
+              />
+            )}
+            {loaded && vis.length === 0 && !noHoldingAccounts && (
               <div style={{ padding: '64px 20px', textAlign: 'center' }}>
                 <div style={{ fontFamily: "'Spectral',serif", fontSize: 21, fontWeight: 500 }}>
                   All caught up
@@ -2534,7 +2591,7 @@ export default function Queue() {
       )}
 
       {/* mobile stacked cards */}
-      {isMobile && (
+      {activeCompany && isMobile && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {vis.map((t) => {
             const v = rowView(t);
@@ -2731,7 +2788,16 @@ export default function Queue() {
               </div>
             );
           })}
-          {loaded && vis.length === 0 && (
+          {loaded && vis.length === 0 && noHoldingAccounts && (
+            <SetupEmptyState
+              compact
+              title="No holding accounts selected"
+              body="Recat isn't watching any accounts yet, so nothing will land here. Choose the holding accounts to watch in Settings."
+              to={role === 'admin' ? '/settings' : undefined}
+              action="Choose holding accounts"
+            />
+          )}
+          {loaded && vis.length === 0 && !noHoldingAccounts && (
             <div style={{ padding: '48px 16px', textAlign: 'center' }}>
               <div style={{ fontFamily: "'Spectral',serif", fontSize: 19, fontWeight: 500 }}>
                 All caught up

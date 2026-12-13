@@ -133,7 +133,7 @@ describe('ReceiptBrowser', () => {
     expect(screen.getByRole('heading', { name: 'Tax totals' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Add receipts' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Recent activity' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Filters' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Filters' })).toBeInTheDocument();
     expect(screen.queryByText('Spend by category')).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /dashboard|browse receipts/i }))
       .not.toBeInTheDocument();
@@ -190,7 +190,7 @@ describe('ReceiptBrowser', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Current path'))
       .toHaveTextContent('/receipts'));
-    expect(screen.getByRole('heading', { name: 'Filters' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Filters' })).toBeInTheDocument();
   });
 
   it('refreshes the current duplicate mode and stats once after a deferred upload', async () => {

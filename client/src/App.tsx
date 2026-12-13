@@ -1,32 +1,39 @@
-import { Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { Suspense, lazy } from 'react';
 import type { ReactElement } from 'react';
+import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import type { Role } from '@recat/shared';
 import { useApp } from './state/AppContext';
 import Nav from './components/Nav';
 import Toast from './components/Toast';
+import ErrorBoundary from './components/ErrorBoundary';
 import Login from './pages/Login';
 import Setup from './pages/Setup';
 import Queue from './pages/Queue';
-import Rules from './pages/Rules';
-import Dashboard from './pages/Dashboard';
-import Reports from './pages/Reports';
-import Audit from './pages/Audit';
-import Tags from './pages/Tags';
-import Settings from './pages/Settings';
-import Connect from './pages/Connect';
-import ReceiptBrowser from './pages/receipts/ReceiptBrowser';
-import ReceiptDetail from './pages/receipts/ReceiptDetail';
+const Rules = lazy(() => import('./pages/Rules'));
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const Reports = lazy(() => import('./pages/Reports'));
+const Audit = lazy(() => import('./pages/Audit'));
+const Tags = lazy(() => import('./pages/Tags'));
+const Settings = lazy(() => import('./pages/Settings'));
+const Connect = lazy(() => import('./pages/Connect'));
+const ReceiptBrowser = lazy(() => import('./pages/receipts/ReceiptBrowser'));
+const ReceiptDetail = lazy(() => import('./pages/receipts/ReceiptDetail'));
 
 /** Auth gate + app chrome. Keyed wrapper remounts every screen on company switch. */
 function AppLayout() {
   const { session, sessionLoading, activeCompanyId } = useApp();
+  const { pathname } = useLocation();
   if (sessionLoading) return null;
   if (!session) return <Navigate to="/login" replace />;
   return (
     <>
       <Nav />
       <div key={activeCompanyId ?? 'no-company'}>
-        <Outlet />
+        <ErrorBoundary resetKey={pathname}>
+          <Suspense fallback={null}>
+            <Outlet />
+          </Suspense>
+        </ErrorBoundary>
       </div>
     </>
   );
@@ -67,8 +74,10 @@ function InstanceAdminGuard({ children }: { children: ReactElement }) {
 }
 
 export default function App() {
+  const { pathname } = useLocation();
   return (
     <>
+      <ErrorBoundary fullPage resetKey={pathname}>
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/setup" element={<SetupGate />} />
@@ -129,6 +138,7 @@ export default function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>
+      </ErrorBoundary>
       <Toast />
     </>
   );
