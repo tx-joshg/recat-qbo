@@ -14,7 +14,7 @@ import {
   stopAgentScheduler,
 } from '../services/agent/scheduler.js';
 import { connectionHealthDigestLines, isScheduledSyncDue } from '../services/connectionHealth.js';
-import { syncCompany, type SyncKind } from '../services/sync.js';
+import { stopAndDrainSyncs, syncCompany, type SyncKind } from '../services/sync.js';
 import { runAttachmentCleanup } from '../services/attachments/cleanup.js';
 import { recoverStuckAttachmentOperations } from '../services/attachments/operations.js';
 import { runReceiptTick as processReceiptTick } from '../services/receipts/worker.js';
@@ -320,8 +320,8 @@ export function stopJobs(): void {
 }
 
 /**
- * Resolves once boot-time work, the tick in progress (if any) and every sync
- * they started have finished. Call after stopJobs() during shutdown, so a sync that is writing
+ * Resolves once boot-time work, the tick in progress (if any) and every sync,
+ * whoever started it, has finished. New syncs are refused from then on. Call after stopJobs() during shutdown, so a sync that is writing
  * to QuickBooks completes and records its result.
  */
 export async function drainJobs(): Promise<void> {
@@ -330,4 +330,6 @@ export async function drainJobs(): Promise<void> {
   while (inFlight.size > 0) {
     await Promise.allSettled([...inFlight.values()]);
   }
+  // Syncs started outside the scheduler: debounced webhooks, settings changes.
+  await stopAndDrainSyncs();
 }

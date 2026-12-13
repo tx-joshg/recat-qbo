@@ -200,12 +200,34 @@ const CDC_MAX_AGE_MS = 25 * 24 * 60 * 60 * 1000;
  * instead of interleaving their upserts and supersede sweeps.
  */
 const inFlightSyncs = new Map<string, Promise<unknown>>();
+let acceptingSyncs = true;
+
+/**
+ * Shutdown: refuse new syncs from any caller (the scheduler, a debounced
+ * webhook, a settings change) and resolve once every running or queued one
+ * has finished. A refused webhook sync leaves its events unprocessed for the
+ * next process to pick up.
+ */
+export async function stopAndDrainSyncs(): Promise<void> {
+  acceptingSyncs = false;
+  while (inFlightSyncs.size > 0) {
+    await Promise.allSettled([...inFlightSyncs.values()]);
+  }
+}
+
+/** Test seam. */
+export function resumeSyncsForTests(): void {
+  acceptingSyncs = true;
+}
 
 export function syncCompany(
   companyId: string,
   kind: SyncKind,
   mutationDependencies: SyncMutationDeps = defaultSyncMutationDeps,
 ): Promise<SyncResult> {
+  if (!acceptingSyncs) {
+    return Promise.resolve({ ok: false, message: 'Server is shutting down; sync skipped.' });
+  }
   const prev = inFlightSyncs.get(companyId) ?? Promise.resolve();
   const run = prev.then(
     () => runSyncCompany(companyId, kind, mutationDependencies),
