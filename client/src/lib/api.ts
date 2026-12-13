@@ -966,6 +966,11 @@ export const dashboardLayout = {
   save: (widgets: DashboardWidget[]) => api.put<void>('/api/me/dashboard-layout', { widgets }),
 };
 
+export const digestPreference = {
+  get: () => api.get<{ enabled: boolean }>('/api/me/digest'),
+  save: (enabled: boolean) => api.put<{ enabled: boolean }>('/api/me/digest', { enabled }),
+};
+
 export const mcpTokens = {
   list: (params: { limit?: number; cursor?: string } = {}) =>
     api.get<McpTokenListResponse>(`/api/me/mcp-tokens${qs(params)}`),

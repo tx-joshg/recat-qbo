@@ -160,4 +160,46 @@ describe('POST /auth/magic-link — local-admin lockdown', () => {
     // Same client, same connection — a different address must still work.
     await post(app, 'bystander@example.com').expect(200);
   });
+
+  it('caps one inbox at ten links an hour even when spaced past the minute limit', async () => {
+    const app = testApp();
+    mocks.userFindUnique.mockResolvedValue(ADMIN);
+    const start = Date.now();
+    try {
+      for (let i = 0; i < 10; i += 1) {
+        vi.spyOn(Date, 'now').mockReturnValue(start + i * 61_000);
+        await post(app, 'hourly@example.com').expect(200);
+      }
+      vi.spyOn(Date, 'now').mockReturnValue(start + 10 * 61_000);
+      const res = await post(app, 'hourly@example.com').expect(429);
+      expect(Number(res.headers['retry-after'])).toBeGreaterThan(60);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  function proxiedApp(): Express {
+    const app = express();
+    app.set('trust proxy', true);
+    app.use(express.json());
+    app.use(authRouter);
+    app.use(errorMiddleware);
+    return app;
+  }
+
+  const postFrom = (app: Express, ip: string, email: string) =>
+    request(app).post('/auth/magic-link').set('X-Forwarded-For', ip).send({ email });
+
+  it('limits one public address spraying many inboxes', async () => {
+    const app = proxiedApp();
+    for (let i = 0; i < 20; i += 1) await postFrom(app, '203.0.113.7', `spray-${i}@example.com`).expect(200);
+    await postFrom(app, '203.0.113.7', 'spray-20@example.com').expect(429);
+    // Another public client is unaffected.
+    await postFrom(app, '203.0.113.8', 'spray-21@example.com').expect(200);
+  });
+
+  it('never buckets private addresses, which may be a shared proxy', async () => {
+    const app = proxiedApp();
+    for (let i = 0; i < 25; i += 1) await postFrom(app, '10.0.0.5', `lan-${i}@example.com`).expect(200);
+  });
 });

@@ -1,6 +1,6 @@
 // Dashboard data (viewer+) and the per-user dashboard layout.
 //   dashboardRouter → /api/companies/:companyId/dashboard
-//   meRouter        → /api/me (GET/PUT /dashboard-layout)
+//   meRouter        → /api/me (GET/PUT /dashboard-layout, GET/PUT /digest)
 
 import { Router } from 'express';
 import { z } from 'zod';
@@ -62,5 +62,28 @@ meRouter.put(
       data: { dashboardLayout: widgets as unknown as Prisma.InputJsonValue },
     });
     res.json({ widgets });
+  }),
+);
+
+const digestBody = z.object({ enabled: z.boolean() });
+
+meRouter.get(
+  '/digest',
+  asyncHandler(async (req, res) => {
+    const user: User | undefined = req.user;
+    if (!user) throw new HttpError(401, 'Not signed in', 'UNAUTHENTICATED');
+    const fresh = await prisma.user.findUnique({ where: { id: user.id }, select: { digestOptOut: true } });
+    res.json({ enabled: fresh?.digestOptOut !== true });
+  }),
+);
+
+meRouter.put(
+  '/digest',
+  asyncHandler(async (req, res) => {
+    const user: User | undefined = req.user;
+    if (!user) throw new HttpError(401, 'Not signed in', 'UNAUTHENTICATED');
+    const { enabled } = validate(digestBody)(req.body);
+    await prisma.user.update({ where: { id: user.id }, data: { digestOptOut: !enabled } });
+    res.json({ enabled });
   }),
 );

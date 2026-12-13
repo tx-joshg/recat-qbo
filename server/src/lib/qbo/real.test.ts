@@ -41,6 +41,8 @@ import {
   type RawJournalEntry,
   type RawPurchase,
   type RawReport,
+  CDC_MAX_OBJECTS_PER_ENTITY,
+  CdcTruncatedError,
 } from './real.js';
 import { hashLineWriteContent } from './lineWrite.js';
 import { QboWriteSafetyError } from './writeSafety.js';
@@ -380,6 +382,52 @@ describe('RealQboClient attachment HTTP seam', () => {
     expect(fetchMock.mock.calls[2]?.[1]?.headers).toMatchObject({
       Authorization: 'Bearer fresh-access',
     });
+  });
+
+  it('refuses a CDC response that hit the per-entity cap so sync falls back to a full sweep', async () => {
+    const deleted = (n: number) => Array.from({ length: n }, (_, i) => ({ Id: String(i), status: 'Deleted' }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      CDCResponse: [{ QueryResponse: [{ Purchase: deleted(CDC_MAX_OBJECTS_PER_ENTITY) }, { Deposit: deleted(2) }] }],
+    }))));
+    await expect(realClient().client.changedSince('2026-12-13T00:00:00Z')).rejects.toBeInstanceOf(CdcTruncatedError);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      CDCResponse: [{ QueryResponse: [{ Purchase: deleted(CDC_MAX_OBJECTS_PER_ENTITY - 1) }] }],
+    }))));
+    const changed = await realClient().client.changedSince('2026-12-13T00:00:00Z');
+    expect(changed.deletedQboIds).toHaveLength(CDC_MAX_OBJECTS_PER_ENTITY - 1);
+  });
+
+  it('asks QuickBooks only for the attachments of the requested transaction', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      QueryResponse: { Attachable: [] },
+    })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await realClient().client.listAttachments({ qboType: 'Purchase', qboId: "P'1" });
+
+    const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
+    expect(url.searchParams.get('query')).toBe(
+      "select * from Attachable where AttachableRef.EntityRef.Type = 'purchase'"
+        + " and AttachableRef.EntityRef.value = 'P\\'1' startposition 1 maxresults 1000",
+    );
+  });
+
+  it('falls back to the full attachment list if QuickBooks refuses the filtered query', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        Fault: { Error: [{ code: '4000', Message: 'Error parsing query' }] },
+      }), { status: 400 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        QueryResponse: { Attachable: [rawAttachable({})] },
+      })));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(realClient().client.listAttachments({ qboType: 'Purchase', qboId: 'P1' }))
+      .resolves.toMatchObject([{ id: 'A1' }]);
+    const second = new URL(String(fetchMock.mock.calls[1]?.[0]));
+    expect(second.searchParams.get('query')).toBe('select * from Attachable startposition 1 maxresults 1000');
   });
 
   it('lists exact transaction references without exposing temporary URLs', async () => {

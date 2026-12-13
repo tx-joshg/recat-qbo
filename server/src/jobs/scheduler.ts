@@ -13,7 +13,8 @@ import {
   startAgentScheduler,
   stopAgentScheduler,
 } from '../services/agent/scheduler.js';
-import { connectionHealthDigestLines, isScheduledSyncDue } from '../services/connectionHealth.js';
+import { isScheduledSyncDue } from '../services/connectionHealth.js';
+import { companiesFor, digestLines, digestText } from '../services/digest.js';
 import { stopAndDrainSyncs, syncCompany, type SyncKind } from '../services/sync.js';
 import { runAttachmentCleanup } from '../services/attachments/cleanup.js';
 import { recoverStuckAttachmentOperations } from '../services/attachments/operations.js';
@@ -197,22 +198,38 @@ async function digestTick(now: Date): Promise<void> {
 
 async function sendDigest(): Promise<void> {
   const companies = await prisma.company.findMany({ where: { disconnectedAt: null } });
-  const lines: string[] = connectionHealthDigestLines(companies);
-  for (const c of companies) {
-    const count = await prisma.transaction.count({ where: { companyId: c.id, status: 'PENDING' } });
-    if (count > 0) {
-      lines.push(`${count} transaction${count === 1 ? '' : 's'} waiting in ${c.nickname}`);
-    }
-  }
-  if (lines.length === 0) return;
+  const pending = await prisma.transaction.groupBy({
+    by: ['companyId'],
+    where: { status: 'PENDING', companyId: { in: companies.map((c) => c.id) } },
+    _count: { _all: true },
+  });
+  const pendingByCompany = new Map(pending.map((row) => [row.companyId, row._count._all]));
+  const url = await resolvePublicUrl();
 
-  const text = `${lines.join('\n')}\n\nCategorize them: ${await resolvePublicUrl()}`;
-
-  // Email every active (non-pending-invite) user. Skip silently without SMTP —
-  // the console-fallback mailer would just be log noise every morning.
+  // Each active user hears only about the companies they can open, unless
+  // they opted out. Skip silently without SMTP — the console-fallback mailer
+  // would just be log noise every morning.
   if (await isSmtpConfigured()) {
-    const users = await prisma.user.findMany({ where: { invitePending: false } });
+    const users = await prisma.user.findMany({
+      where: { invitePending: false, digestOptOut: false },
+      include: { memberships: { select: { companyId: true } } },
+    });
     for (const user of users) {
+      const text = digestText(
+        digestLines(
+          companiesFor(
+            {
+              isInstanceAdmin: user.isInstanceAdmin,
+              companyIds: new Set(user.memberships.map((m) => m.companyId)),
+            },
+            companies,
+          ),
+          pendingByCompany,
+        ),
+        url,
+        { email: true },
+      );
+      if (text === null) continue;
       try {
         await sendMail({ to: user.email, subject: 'Recat daily digest', text });
       } catch (err) {
@@ -221,7 +238,9 @@ async function sendDigest(): Promise<void> {
     }
   }
 
-  if (env.SLACK_WEBHOOK_URL !== '') {
+  // The Slack webhook is instance-wide, set by an instance admin.
+  const text = digestText(digestLines(companies, pendingByCompany), url, { email: false });
+  if (text !== null && env.SLACK_WEBHOOK_URL !== '') {
     try {
       await fetch(env.SLACK_WEBHOOK_URL, {
         method: 'POST',
