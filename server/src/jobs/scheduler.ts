@@ -14,12 +14,13 @@ import {
   stopAgentScheduler,
 } from '../services/agent/scheduler.js';
 import { connectionHealthDigestLines, isScheduledSyncDue } from '../services/connectionHealth.js';
-import { syncCompany, type SyncKind } from '../services/sync.js';
+import { stopAndDrainSyncs, syncCompany, type SyncKind } from '../services/sync.js';
 import { runAttachmentCleanup } from '../services/attachments/cleanup.js';
 import { recoverStuckAttachmentOperations } from '../services/attachments/operations.js';
 import { runReceiptTick as processReceiptTick } from '../services/receipts/worker.js';
 import { resolvePublicUrl } from '../services/publicUrl.js';
 import { sweepQboTokenRevocations } from '../services/qboTokenRevocation.js';
+import { pruneOldRows } from '../services/retention.js';
 
 const TICK_MS = 60_000;
 const NIGHTLY_HOUR = 2;
@@ -27,7 +28,15 @@ const STUCK_POSTING_MS = 5 * 60 * 1000;
 const SLACK_TIMEOUT_MS = 10_000;
 
 let ticker: NodeJS.Timeout | null = null;
-const inFlight = new Set<string>();
+const inFlight = new Map<string, Promise<void>>();
+let currentTick: Promise<void> | null = null;
+/** Boot-time recovery and first ticks, which run outside the ticker. */
+const bootWork = new Set<Promise<unknown>>();
+
+function trackBoot(work: Promise<unknown>): void {
+  const tracked = work.finally(() => bootWork.delete(tracked));
+  bootWork.add(tracked);
+}
 let lastNightlyDate = '';
 let lastDigestDate = '';
 let receiptTickInFlight = false;
@@ -39,10 +48,11 @@ function dateKey(d: Date): string {
 /** Run one sync for a company unless one is already in flight for it. */
 function runSync(companyId: string, kind: SyncKind): void {
   if (inFlight.has(companyId)) return;
-  inFlight.add(companyId);
-  syncCompany(companyId, kind)
+  const run = syncCompany(companyId, kind)
+    .then(() => undefined)
     .catch((err) => console.error(`[jobs] ${kind} sync failed for ${companyId}:`, err))
     .finally(() => inFlight.delete(companyId));
+  inFlight.set(companyId, run);
 }
 
 // ---------------------------------------------------------------------------
@@ -162,7 +172,8 @@ async function pollTick(now: Date): Promise<void> {
 
 // ---------------------------------------------------------------------------
 // Nightly reconcile (02:00 server time) — full sweep catches txns fixed
-// directly inside QuickBooks (SUPERSEDED detection).
+// directly inside QuickBooks (SUPERSEDED detection) — then prunes tables that
+// would otherwise grow forever (services/retention.ts).
 // ---------------------------------------------------------------------------
 
 async function nightlyTick(now: Date): Promise<void> {
@@ -170,6 +181,7 @@ async function nightlyTick(now: Date): Promise<void> {
   const settled = await runDailyOnce('nightly', dateKey(now), async () => {
     const companies = await prisma.company.findMany({ where: { disconnectedAt: null } });
     for (const c of companies) runSync(c.id, 'nightly');
+    await pruneOldRows(now);
   });
   if (settled) lastNightlyDate = dateKey(now);
 }
@@ -275,15 +287,23 @@ async function tick(): Promise<void> {
 export function startJobs(): void {
   if (ticker !== null) return;
   startAgentScheduler();
-  sweepQboTokenRevocations().catch(() => console.error('[jobs] boot disconnect revocation recovery failed'));
+  // Tracked so a shutdown during boot waits for them too (drainJobs).
+  trackBoot(sweepQboTokenRevocations().catch(() => console.error('[jobs] boot disconnect revocation recovery failed')));
   // Boot sweep: recover anything a previous process left mid-post.
-  sweepStuckPosting().catch((err) => console.error('[jobs] boot stuck-POSTING sweep failed:', err));
-  recoverStuckAttachmentOperations()
-    .catch(() => console.error('[jobs] attachment recovery failed'));
-  runAttachmentCleanup().catch(() => console.error('[jobs] attachment cleanup failed'));
-  runAgentTick().catch(() => console.error('[jobs] boot agent scheduler tick failed'));
-  runReceiptTick().catch(() => console.error('[jobs] boot receipt scheduler tick failed'));
-  ticker = setInterval(() => void tick(), TICK_MS);
+  trackBoot(sweepStuckPosting().catch((err) => console.error('[jobs] boot stuck-POSTING sweep failed:', err)));
+  trackBoot(recoverStuckAttachmentOperations()
+    .catch(() => console.error('[jobs] attachment recovery failed')));
+  trackBoot(runAttachmentCleanup().catch(() => console.error('[jobs] attachment cleanup failed')));
+  trackBoot(runAgentTick().catch(() => console.error('[jobs] boot agent scheduler tick failed')));
+  trackBoot(runReceiptTick().catch(() => console.error('[jobs] boot receipt scheduler tick failed')));
+  ticker = setInterval(() => {
+    // Ticks never overlap: a slow tick (a long receipt batch, a stalled
+    // database) makes the next one skip instead of stacking up.
+    if (currentTick !== null) return;
+    currentTick = tick().finally(() => {
+      currentTick = null;
+    });
+  }, TICK_MS);
   // Node should still exit cleanly if the server is stopped.
   ticker.unref();
   console.log(
@@ -297,4 +317,19 @@ export function stopJobs(): void {
     clearInterval(ticker);
     ticker = null;
   }
+}
+
+/**
+ * Resolves once boot-time work, the tick in progress (if any) and every sync,
+ * whoever started it, has finished. New syncs are refused from then on. Call after stopJobs() during shutdown, so a sync that is writing
+ * to QuickBooks completes and records its result.
+ */
+export async function drainJobs(): Promise<void> {
+  await Promise.allSettled([...bootWork]);
+  if (currentTick !== null) await currentTick.catch(() => undefined);
+  while (inFlight.size > 0) {
+    await Promise.allSettled([...inFlight.values()]);
+  }
+  // Syncs started outside the scheduler: debounced webhooks, settings changes.
+  await stopAndDrainSyncs();
 }

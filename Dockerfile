@@ -33,4 +33,9 @@ COPY --from=build /app/client/dist ./client/dist
 # receipts live in Postgres, so the server needs no writable paths of its own.
 USER node
 EXPOSE 3001
-CMD ["sh", "-c", "npx prisma migrate deploy && node server/dist/index.js"]
+# /healthz checks the database too. The start period covers migrations.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3001)+'/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+# exec hands PID 1 to Node, so docker stop's SIGTERM reaches the server and it
+# can finish in-flight work instead of being killed (server/src/lib/shutdown.ts).
+CMD ["sh", "-c", "npx prisma migrate deploy && exec node server/dist/index.js"]

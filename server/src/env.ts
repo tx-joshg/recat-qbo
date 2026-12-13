@@ -136,6 +136,12 @@ const schema = z.object({
     .default('false')
     .transform((v) => v === 'true'),
   DIGEST_HOUR: z.coerce.number().min(0).max(23).default(8),
+  // Days to keep SyncLog and WebhookEvent rows (services/retention.ts).
+  LOG_RETENTION_DAYS: z.coerce.number().int().min(7).max(3650).default(90),
+  // How long a SIGTERM waits for in-flight requests and background work
+  // before exiting (lib/shutdown.ts). Keep it under the orchestrator's stop
+  // grace period: docker compose here allows 30s.
+  SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(25_000),
   NODE_ENV: z.string().default('development'),
 });
 
