@@ -4,7 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115.0,<1",
-  "uvicorn[standard]>=0.34.0,<1",
+  "uvicorn[standard]>=0.56.0,<1",
   "python-multipart>=0.0.18,<1",
   "litellm>=1.93.0,<2",
   "PyMuPDF>=1.25.0,<2",
